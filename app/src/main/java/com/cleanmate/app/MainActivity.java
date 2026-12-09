@@ -2,6 +2,7 @@ package com.cleanmate.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.AppOpsManager;
 import android.app.PendingIntent;
 import android.app.usage.StorageStats;
@@ -10,10 +11,14 @@ import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -23,6 +28,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -33,6 +39,8 @@ import android.os.storage.StorageManager;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.InputType;
+import android.util.Base64;
+import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -42,20 +50,26 @@ import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.InputStream;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
-import javax.crypto.SecretKeyFactory;
-import javax.crypto.spec.PBEKeySpec;
+import java.text.DateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.PBEKeySpec;
 
 public class MainActivity extends Activity {
 
@@ -67,15 +81,15 @@ public class MainActivity extends Activity {
     private static final long LARGE_FILE_SIZE = 50L * 1024L * 1024L;
     private static final long OLD_FILE_AGE = 365L * 24L * 60L * 60L;
 
-    private static final int BG = Color.rgb(7, 17, 18);
-    private static final int CARD = Color.rgb(17, 35, 34);
-    private static final int CARD_ALT = Color.rgb(22, 48, 43);
-    private static final int GREEN = Color.rgb(0, 255, 136);
-    private static final int AMBER = Color.rgb(255, 178, 36);
-    private static final int CORAL = Color.rgb(255, 86, 86);
-    private static final int WHITE = Color.rgb(239, 250, 245);
-    private static final int MUTED = Color.rgb(145, 173, 163);
-    private static final int BORDER = Color.rgb(40, 92, 75);
+    private static final int BG = Color.rgb(6, 14, 12);
+    private static final int CARD = Color.rgb(15, 32, 27);
+    private static final int CARD_ALT = Color.rgb(21, 45, 37);
+    private static final int NEON = Color.rgb(0, 238, 118);
+    private static final int NEON_GLOW = Color.rgb(12, 68, 42);
+    private static final int WHITE = Color.rgb(242, 252, 247);
+    private static final int MUTED = Color.rgb(142, 173, 159);
+    private static final int BORDER = Color.rgb(34, 86, 65);
+    private static final int DANGER = Color.rgb(255, 104, 104);
 
     private LinearLayout root;
     private LinearLayout page;
@@ -91,6 +105,7 @@ public class MainActivity extends Activity {
 
     private String currentCategory = "HOME";
     private String currentScreen = "HOME";
+    private String lastCleanedSummary = "1.8 GB freed up";
 
     private final List<FileInfo> allFiles = new ArrayList<>();
     private final List<FileInfo> visibleFiles = new ArrayList<>();
@@ -99,6 +114,13 @@ public class MainActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    private final LruCache<String, Bitmap> thumbCache = new LruCache<String, Bitmap>(64) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return Math.max(1, value.getByteCount() / 1024);
+        }
+    };
 
     private MediaPlayer mediaPlayer;
     private Button playingButton;
@@ -113,12 +135,6 @@ public class MainActivity extends Activity {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
-    private int storageAccentColor(int percent) {
-        if (percent >= 95) return CORAL;
-        if (percent >= 85) return AMBER;
-        return GREEN;
-    }
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -130,8 +146,7 @@ public class MainActivity extends Activity {
             getWindow().setNavigationBarDividerColor(BORDER);
         }
 
-        boolean lockEnabled = getLockPreferences().getBoolean("enabled", false);
-        if (lockEnabled) {
+        if (isPinEnabled()) {
             pinVerified = false;
             showPinGate();
         } else {
@@ -145,8 +160,7 @@ public class MainActivity extends Activity {
         super.onResume();
 
         if (!pinScreenVisible && !returningFromExternalScreen
-                && getLockPreferences().getBoolean("enabled", false)
-                && !pinVerified) {
+                && isPinEnabled() && !pinVerified) {
             showPinGate();
         }
 
@@ -157,8 +171,8 @@ public class MainActivity extends Activity {
         GradientDrawable d = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 new int[]{
-                        Color.argb(245, Color.red(fill), Color.green(fill), Color.blue(fill)),
-                        Color.argb(225, 8, 35, 29)
+                        Color.argb(248, Color.red(fill), Color.green(fill), Color.blue(fill)),
+                        Color.argb(232, 8, 30, 24)
                 }
         );
         d.setCornerRadius(dp(radius));
@@ -180,10 +194,7 @@ public class MainActivity extends Activity {
         t.setTextSize(size);
         t.setTextColor(color);
         t.setIncludeFontPadding(true);
-        t.setTypeface(Typeface.create(
-                "sans-serif",
-                bold ? Typeface.BOLD : Typeface.NORMAL
-        ));
+        t.setTypeface(Typeface.create("sans-serif", bold ? Typeface.BOLD : Typeface.NORMAL));
         return t;
     }
 
@@ -214,7 +225,7 @@ public class MainActivity extends Activity {
 
     private LinearLayout card() {
         LinearLayout c = vertical();
-        c.setPadding(dp(13), dp(10), dp(13), dp(10));
+        c.setPadding(dp(14), dp(12), dp(14), dp(12));
         c.setBackground(panelBackground(CARD, 18));
         return c;
     }
@@ -225,21 +236,21 @@ public class MainActivity extends Activity {
         b.setTextSize(12);
         b.setAllCaps(false);
         b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        b.setTextColor(primary ? Color.rgb(3, 30, 19) : WHITE);
-        b.setPadding(dp(9), 0, dp(9), 0);
-        b.setMinHeight(dp(40));
-        b.setBackground(solidBackground(primary ? GREEN : CARD_ALT, 13));
+        b.setTextColor(primary ? Color.rgb(4, 28, 16) : WHITE);
+        b.setPadding(dp(10), 0, dp(10), 0);
+        b.setMinHeight(dp(42));
+        b.setBackground(solidBackground(primary ? NEON : CARD_ALT, 14));
         return b;
     }
 
-    private void setPage(boolean scrollable) {
+    private void setPage(boolean scrollable, boolean withBottomNav) {
         stopAudio();
 
         root = vertical();
         root.setBackgroundColor(BG);
 
         page = vertical();
-        page.setPadding(dp(14), dp(7), dp(14), dp(8));
+        page.setPadding(dp(14), dp(8), dp(14), dp(12));
 
         if (scrollable) {
             ScrollView scroll = new ScrollView(this);
@@ -251,166 +262,97 @@ public class MainActivity extends Activity {
             root.addView(page, new LinearLayout.LayoutParams(-1, 0, 1));
         }
 
+        if (withBottomNav) {
+            addBottomBar();
+        }
+
         setContentView(root);
     }
 
-    private void addHeader(boolean showShare) {
+    private void addTopHeader(String screenTitle, boolean isHome, Runnable onBack) {
         LinearLayout header = horizontal();
 
-        LinearLayout brand = vertical();
-        LinearLayout titleRow = horizontal();
-        titleRow.addView(text("DroidTidy", 24, WHITE, true));
-        hgap(titleRow, 4);
-        titleRow.addView(text("✦", 13, GREEN, true));
-        brand.addView(titleRow);
-        brand.addView(text(
-                "PHONE CLEANER  •  STORAGE MANAGER",
-                8.5f,
-                MUTED,
-                true
-        ));
+        if (isHome) {
+            LinearLayout brand = vertical();
+            LinearLayout topRow = horizontal();
+            topRow.addView(new VectorIconView(this, "SHIELD", NEON), lp(dp(22), dp(22)));
+            hgap(topRow, 6);
+            topRow.addView(text("DroidTidy", 23, WHITE, true));
+            brand.addView(topRow);
+            brand.addView(text("CLEAN  •  SECURE  •  FAST", 8.5f, MUTED, true));
+            header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
 
-        header.addView(brand, new LinearLayout.LayoutParams(0, -2, 1));
-
-        if (showShare) {
             Button share = button("↗ Share", false);
-            header.addView(share, lp(dp(74), dp(36)));
+            header.addView(share, lp(dp(76), dp(36)));
             hgap(header, 6);
 
-            TextView ready = text("● READY", 9, GREEN, true);
-            ready.setGravity(Gravity.CENTER);
-            ready.setPadding(dp(9), dp(7), dp(9), dp(7));
-            ready.setBackground(solidBackground(Color.rgb(14, 53, 39), 20));
-            header.addView(ready);
+            Button settingsBtn = button("⚙", false);
+            header.addView(settingsBtn, lp(dp(38), dp(36)));
+
             share.setOnClickListener(v -> shareApp());
+            settingsBtn.setOnClickListener(v -> showSettings());
         } else {
             Button back = button("‹ Back", false);
-            header.addView(back);
-            back.setOnClickListener(v -> showDashboard());
+            header.addView(back, lp(dp(74), dp(36)));
+            hgap(header, 10);
+            header.addView(text(screenTitle, 19, WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
+            back.setOnClickListener(v -> {
+                if (onBack != null) {
+                    onBack.run();
+                } else {
+                    showDashboard();
+                }
+            });
         }
 
         page.addView(header);
     }
 
-    private void showDashboard() {
-        currentScreen = "HOME";
-        setPage(true);
-        addHeader(true);
+    private void addBottomBar() {
+        LinearLayout bar = horizontal();
+        bar.setPadding(dp(8), dp(6), dp(8), dp(6));
+        bar.setBackground(solidBackground(CARD, 0));
 
-        gap(page, 8);
+        addNavTab(bar, "HOME", "Home", "HOME".equals(currentScreen), this::showDashboard);
+        addNavTab(bar, "APPS", "Storage", "APPS".equals(currentScreen) || "FILES".equals(currentScreen), this::showAppStorage);
+        addNavTab(bar, "BATTERY", "Battery", "BATTERY".equals(currentScreen), this::showBatteryScreen);
+        addNavTab(bar, "SETTINGS", "Settings", "SETTINGS".equals(currentScreen), this::showSettings);
 
-        LinearLayout welcome = horizontal();
-        welcome.setPadding(dp(12), dp(9), dp(12), dp(9));
-        welcome.setBackground(panelBackground(Color.rgb(13, 54, 39), 16));
-
-        LinearLayout welcomeText = vertical();
-        welcomeText.addView(text("A FRESHER PHONE STARTS HERE", 10, GREEN, true));
-        gap(welcomeText, 3);
-        welcomeText.addView(text(
-                "Clean up unwanted files. Keep what matters.",
-                11,
-                WHITE,
-                false
-        ));
-
-        welcome.addView(welcomeText, new LinearLayout.LayoutParams(0, -2, 1));
-        welcome.addView(text("✦  ♻", 22, GREEN, true));
-        page.addView(welcome);
-
-        gap(page, 8);
-        addCompactStorageCard();
-        gap(page, 8);
-
-        LinearLayout scanRow = horizontal();
-        scanRow.setPadding(dp(12), dp(8), dp(12), dp(8));
-        scanRow.setBackground(panelBackground(CARD, 15));
-
-        LinearLayout scanCopy = vertical();
-        scanCopy.addView(text("SMART PHONE SCAN", 11, WHITE, true));
-        scanCopy.addView(text("Find files taking up space", 9, MUTED, false));
-        scanRow.addView(scanCopy, new LinearLayout.LayoutParams(0, -2, 1));
-
-        scanButton = button("✦  SCAN NOW", true);
-        scanRow.addView(scanButton, lp(dp(118), dp(43)));
-        scanButton.setOnClickListener(v -> startScan());
-        page.addView(scanRow);
-
-        gap(page, 7);
-
-        LinearLayout summary = horizontal();
-        summary.setPadding(dp(10), dp(7), dp(10), dp(7));
-        summary.setBackground(solidBackground(Color.rgb(11, 43, 33), 12));
-        summary.addView(text("SCAN", 9, GREEN, true));
-        hgap(summary, 8);
-
-        scanSummary = text(
-                scanCompleted
-                        ? "Scan complete · " + allFiles.size() + " files found"
-                        : "Ready to scan accessible media",
-                9.5f,
-                WHITE,
-                false
-        );
-        scanSummary.setMaxLines(1);
-        scanSummary.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        summary.addView(scanSummary);
-        page.addView(summary);
-
-        gap(page, 9);
-
-        LinearLayout toolTitle = horizontal();
-        toolTitle.addView(
-                text("CLEANING TOOLS", 11, WHITE, true),
-                new LinearLayout.LayoutParams(0, -2, 1)
-        );
-
-        Button viewMode = button(listMode ? "Grid" : "List", false);
-        viewMode.setMinHeight(dp(30));
-        toolTitle.addView(viewMode, lp(dp(58), dp(30)));
-        page.addView(toolTitle);
-
-        gap(page, 4);
-
-        viewMode.setOnClickListener(v -> {
-            listMode = !listMode;
-            showDashboard();
-        });
-
-        addCompactTools();
-
-        gap(page, 8);
-        page.addView(text("POWER TOOLS", 10, GREEN, true));
-        gap(page, 5);
-
-        LinearLayout power = horizontal();
-        addPowerButton(power, "STORAGE", "App Storage", this::showAppStorage);
-        hgap(power, 5);
-        addPowerButton(power, "LOCKER", "App Locker", this::showAppLocker);
-        hgap(power, 5);
-        addPowerButton(power, "BATTERY", "Battery", this::openBatterySettings);
-        page.addView(power);
-
-        gap(page, 8);
-        dashboardStatus = text(
-                scanCompleted
-                        ? "Scan completed successfully."
-                        : "Your files stay yours. Review before deleting.",
-                8.5f,
-                MUTED,
-                false
-        );
-        dashboardStatus.setGravity(Gravity.CENTER);
-        page.addView(dashboardStatus);
+        root.addView(bar, lp(-1, dp(58)));
     }
 
-    private void addCompactStorageCard() {
-        LinearLayout storage = horizontal();
-        storage.setPadding(dp(10), dp(6), dp(10), dp(6));
-        storage.setBackground(panelBackground(CARD, 17));
+    private void addNavTab(LinearLayout bar, String iconKey, String label, boolean active, Runnable action) {
+        LinearLayout tab = vertical();
+        tab.setGravity(Gravity.CENTER);
+        tab.setPadding(dp(4), dp(3), dp(4), dp(3));
+        if (active) {
+            tab.setBackground(solidBackground(NEON_GLOW, 10));
+        }
+
+        int color = active ? NEON : MUTED;
+        tab.addView(new VectorIconView(this, iconKey, color), lp(dp(20), dp(20)));
+        gap(tab, 2);
+        TextView tv = text(label, 9.5f, color, active);
+        tv.setGravity(Gravity.CENTER);
+        tab.addView(tv);
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
+        params.setMargins(dp(2), 0, dp(2), 0);
+        bar.addView(tab, params);
+        tab.setOnClickListener(v -> action.run());
+    }
+
+    // ==================== HOME SCREEN ====================
+
+    private void showDashboard() {
+        currentScreen = "HOME";
+        setPage(true, true);
+        addTopHeader("DroidTidy", true, null);
+
+        gap(page, 10);
 
         long total = 0;
         long available = 0;
-
         try {
             StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
             total = stat.getTotalBytes();
@@ -420,55 +362,111 @@ public class MainActivity extends Activity {
 
         long used = Math.max(0, total - available);
         int percent = total > 0 ? (int) Math.min(100, used * 100L / total) : 0;
-        int accent = storageAccentColor(percent);
+
+        LinearLayout hero = card();
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        hero.setBackground(panelBackground(NEON_GLOW, 20));
+
+        hero.addView(text("Keep Your Phone Clean & Fast!", 15, WHITE, true));
+        gap(hero, 10);
 
         StorageGaugeView gauge = new StorageGaugeView(
-                this, used, total, accent, CARD_ALT, WHITE, MUTED
+                this, used, total, NEON, CARD_ALT, WHITE, MUTED
         );
-        storage.addView(gauge, lp(dp(104), dp(104)));
-        hgap(storage, 10);
+        hero.addView(gauge, lp(dp(136), dp(136)));
+        gap(hero, 6);
 
-        LinearLayout stats = vertical();
-        stats.addView(text("INTERNAL STORAGE", 10, MUTED, true));
-        gap(stats, 5);
-        stats.addView(text(percent + "% USED", 18, accent, true));
-        gap(stats, 4);
-        stats.addView(text(formatSize(used) + " used", 12, WHITE, true));
-        stats.addView(text(formatSize(available) + " available", 11, MUTED, false));
-        gap(stats, 3);
-        stats.addView(text("Reported by Android", 8, MUTED, false));
+        hero.addView(text(
+                "Storage: " + formatSize(used) + " / " + formatSize(total)
+                        + "  •  " + formatSize(available) + " free",
+                11, MUTED, false
+        ));
+        gap(hero, 12);
 
-        storage.addView(stats, new LinearLayout.LayoutParams(0, -2, 1));
-        page.addView(storage);
+        scanButton = button(
+                scanCompleted ? "✦  Scan Again" : "✦  Clean Now",
+                true
+        );
+        hero.addView(scanButton, lp(-1, dp(46)));
+        scanButton.setOnClickListener(v -> startScan());
+        page.addView(hero);
+
+        gap(page, 8);
+
+        LinearLayout statusBanner = horizontal();
+        statusBanner.setPadding(dp(12), dp(8), dp(12), dp(8));
+        statusBanner.setBackground(solidBackground(CARD, 12));
+        statusBanner.addView(text("SCAN", 9, NEON, true));
+        hgap(statusBanner, 8);
+        scanSummary = text(
+                scanCompleted
+                        ? "Scan complete · " + allFiles.size() + " accessible media files"
+                        : "Ready to scan photos, videos, audio & large files",
+                10, WHITE, false
+        );
+        scanSummary.setMaxLines(1);
+        scanSummary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        statusBanner.addView(scanSummary);
+        page.addView(statusBanner);
+
+        gap(page, 10);
+        page.addView(text("POWER TOOLS", 10.5f, NEON, true));
+        gap(page, 6);
+
+        LinearLayout powerRow = horizontal();
+        addPowerTile(powerRow, "STORAGE", "App Storage", this::showAppStorage);
+        hgap(powerRow, 6);
+        addPowerTile(powerRow, "LOCKER", "App Locker", this::showAppLocker);
+        hgap(powerRow, 6);
+        addPowerTile(powerRow, "BATTERY", "Battery", this::showBatteryScreen);
+        page.addView(powerRow);
+
+        gap(page, 10);
+
+        LinearLayout toolHeader = horizontal();
+        toolHeader.addView(
+                text("MEDIA CLEANUP TOOLS", 10.5f, WHITE, true),
+                new LinearLayout.LayoutParams(0, -2, 1)
+        );
+        Button modeBtn = button(listMode ? "Grid" : "List", false);
+        modeBtn.setMinHeight(dp(30));
+        toolHeader.addView(modeBtn, lp(dp(60), dp(30)));
+        modeBtn.setOnClickListener(v -> {
+            listMode = !listMode;
+            showDashboard();
+        });
+        page.addView(toolHeader);
+        gap(page, 6);
+
+        addCleanupTools();
+
+        gap(page, 10);
+        dashboardStatus = text(
+                "Your files stay yours. Review before deleting.",
+                9.5f, MUTED, false
+        );
+        dashboardStatus.setGravity(Gravity.CENTER);
+        page.addView(dashboardStatus);
     }
 
-    private void addPowerButton(LinearLayout parent, String iconKey, String title, Runnable action) {
-        LinearLayout tile = new LinearLayout(this);
-        tile.setOrientation(LinearLayout.VERTICAL);
+    private void addPowerTile(LinearLayout parent, String iconKey, String title, Runnable action) {
+        LinearLayout tile = vertical();
         tile.setGravity(Gravity.CENTER);
-        tile.setPadding(dp(4), dp(8), dp(4), dp(8));
-        tile.setBackground(panelBackground(CARD_ALT, 15));
+        tile.setPadding(dp(6), dp(10), dp(6), dp(10));
+        tile.setBackground(panelBackground(CARD, 15));
 
-        VectorIconView iconView = new VectorIconView(this, iconKey, GREEN);
-        TextView titleView = new TextView(this);
-        titleView.setText(title);
-        titleView.setTextSize(11);
-        titleView.setGravity(Gravity.CENTER);
-        titleView.setTextColor(Color.WHITE);
+        tile.addView(new VectorIconView(this, iconKey, NEON), lp(dp(30), dp(30)));
+        gap(tile, 5);
+        TextView tv = text(title, 11, WHITE, true);
+        tv.setGravity(Gravity.CENTER);
+        tile.addView(tv);
 
-        tile.addView(iconView, lp(dp(30), dp(30)));
-        gap(tile, 3);
-        tile.addView(titleView);
-
-        LinearLayout.LayoutParams params =
-                new LinearLayout.LayoutParams(0, dp(82), 1);
-        params.setMargins(dp(3), 0, dp(3), 0);
-
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(86), 1);
         parent.addView(tile, params);
         tile.setOnClickListener(v -> action.run());
     }
 
-    private void addCompactTools() {
+    private void addCleanupTools() {
         String[][] tools = {
                 {"DUPLICATES", "Duplicates", "DUPLICATES"},
                 {"SIMILAR", "Similar", "SIMILAR"},
@@ -484,15 +482,14 @@ public class MainActivity extends Activity {
         if (listMode) {
             for (String[] item : tools) {
                 LinearLayout row = horizontal();
-                row.setPadding(dp(8), dp(6), dp(8), dp(6));
-                row.setBackground(panelBackground(CARD, 10));
-                row.addView(new VectorIconView(this, item[0], GREEN), lp(dp(22), dp(22)));
-                hgap(row, 8);
-                row.addView(text(item[1], 10.5f, WHITE, true),
-                        new LinearLayout.LayoutParams(0, -2, 1));
+                row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                row.setBackground(panelBackground(CARD, 12));
+                row.addView(new VectorIconView(this, item[0], NEON), lp(dp(22), dp(22)));
+                hgap(row, 10);
+                row.addView(text(item[1], 11, WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
                 row.addView(text("›", 18, MUTED, true));
 
-                LinearLayout.LayoutParams rlp = lp(-1, dp(36));
+                LinearLayout.LayoutParams rlp = lp(-1, dp(42));
                 rlp.setMargins(0, dp(2), 0, dp(2));
                 page.addView(row, rlp);
                 row.setOnClickListener(v -> openCategory(item[2]));
@@ -508,12 +505,11 @@ public class MainActivity extends Activity {
             LinearLayout tile = vertical();
             tile.setGravity(Gravity.CENTER);
             tile.setPadding(dp(4), dp(6), dp(4), dp(6));
-            tile.setBackground(panelBackground(CARD, 12));
+            tile.setBackground(panelBackground(CARD, 13));
 
-            tile.addView(new VectorIconView(this, item[0], GREEN), lp(dp(26), dp(26)));
-            gap(tile, 3);
-
-            TextView label = text(item[1], 9, WHITE, true);
+            tile.addView(new VectorIconView(this, item[0], NEON), lp(dp(26), dp(26)));
+            gap(tile, 4);
+            TextView label = text(item[1], 9.5f, WHITE, true);
             label.setGravity(Gravity.CENTER);
             label.setMaxLines(1);
             label.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -521,9 +517,9 @@ public class MainActivity extends Activity {
 
             GridLayout.LayoutParams gp = new GridLayout.LayoutParams();
             gp.width = 0;
-            gp.height = dp(62);
+            gp.height = dp(66);
             gp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
-            gp.setMargins(dp(2), dp(2), dp(2), dp(2));
+            gp.setMargins(dp(3), dp(3), dp(3), dp(3));
             grid.addView(tile, gp);
             tile.setOnClickListener(v -> openCategory(item[2]));
         }
@@ -531,15 +527,7 @@ public class MainActivity extends Activity {
         page.addView(grid);
     }
 
-    private void shareApp() {
-        Intent i = new Intent(Intent.ACTION_SEND);
-        i.setType("text/plain");
-        i.putExtra(Intent.EXTRA_SUBJECT, "DroidTidy");
-        i.putExtra(Intent.EXTRA_TEXT,
-                "Check out DroidTidy — Phone Cleaner & Storage Manager.\n"
-                        + "https://github.com/thabisokhutlane26-oss/CleanMate");
-        startActivity(Intent.createChooser(i, "Share DroidTidy"));
-    }
+    // ==================== MEDIA SCAN & CATEGORY VIEW ====================
 
     private boolean granted(String permission) {
         return Build.VERSION.SDK_INT < 23
@@ -584,17 +572,14 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    public void onRequestPermissionsResult(
-            int requestCode, String[] permissions, int[] results) {
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
 
         if (requestCode == REQUEST_MEDIA) {
             if (hasMediaAccess()) {
                 runScan();
             } else {
-                Toast.makeText(this,
-                        "Allow media access to scan your files.",
-                        Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Allow media access to scan your files.", Toast.LENGTH_LONG).show();
             }
         }
     }
@@ -602,9 +587,11 @@ public class MainActivity extends Activity {
     private void runScan() {
         if (scanButton != null) {
             scanButton.setEnabled(false);
-            scanButton.setText("SCANNING");
+            scanButton.setText("SCANNING…");
         }
-        if (scanSummary != null) scanSummary.setText("Scanning accessible media…");
+        if (scanSummary != null) {
+            scanSummary.setText("Scanning accessible media…");
+        }
 
         executor.execute(() -> {
             List<FileInfo> found = new ArrayList<>();
@@ -635,17 +622,14 @@ public class MainActivity extends Activity {
 
                 handler.post(() -> {
                     showDashboard();
-                    scanSummary.setText("Scan complete · " + allFiles.size() + " accessible files");
-                    dashboardStatus.setText("Last scan: " + java.text.DateFormat
-                            .getDateTimeInstance().format(new java.util.Date()));
-                    Toast.makeText(this, "Scan complete: " + allFiles.size() + " files",
-                            Toast.LENGTH_LONG).show();
+                    scanSummary.setText("Scan complete · " + allFiles.size() + " files found");
+                    dashboardStatus.setText("Last scan: " + DateFormat.getDateTimeInstance().format(new Date()));
+                    Toast.makeText(this, "Scan complete: " + allFiles.size() + " files", Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
                 handler.post(() -> {
                     showDashboard();
-                    Toast.makeText(this, "Scan failed. Check media permissions.",
-                            Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "Scan failed. Check media permissions.", Toast.LENGTH_LONG).show();
                 });
             }
         });
@@ -680,10 +664,11 @@ public class MainActivity extends Activity {
             int pathCol = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH);
 
             while (c.moveToNext()) {
-                long id = c.getLong(idCol);
+                long id = idCol >= 0 ? c.getLong(idCol) : 0L;
                 String name = nameCol >= 0 ? c.getString(nameCol) : "Unknown file";
-                long size = sizeCol >= 0 ? Math.max(0, c.getLong(sizeCol)) : 0;
-                long date = dateCol >= 0 ? c.getLong(dateCol) : 0;
+                if (name == null) name = "Unknown file";
+                long size = sizeCol >= 0 ? Math.max(0L, c.getLong(sizeCol)) : 0L;
+                long date = dateCol >= 0 ? Math.max(0L, c.getLong(dateCol)) : 0L;
                 String folder = pathCol >= 0 ? c.getString(pathCol) : "";
 
                 Uri uri = Uri.withAppendedPath(collection, String.valueOf(id));
@@ -692,6 +677,7 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Offloads filtering and sorting to background executor to avoid UI freezes on large galleries
     private void openCategory(String category) {
         if (!scanCompleted) {
             Toast.makeText(this, "Run a scan first.", Toast.LENGTH_SHORT).show();
@@ -699,84 +685,101 @@ public class MainActivity extends Activity {
         }
 
         currentCategory = category;
-        visibleFiles.clear();
+        Toast.makeText(this, "Loading " + categoryTitle(category) + "…", Toast.LENGTH_SHORT).show();
 
-        long oldLimit = System.currentTimeMillis() / 1000L - OLD_FILE_AGE;
-        Map<Long, Integer> counts = new HashMap<>();
+        final List<FileInfo> snapshot = new ArrayList<>(allFiles);
 
-        for (FileInfo f : allFiles) {
-            if ("IMAGE".equals(f.type)) {
-                counts.put(f.size, counts.containsKey(f.size)
-                        ? counts.get(f.size) + 1 : 1);
-            }
-        }
+        executor.execute(() -> {
+            List<FileInfo> filtered = new ArrayList<>();
+            long nowSeconds = System.currentTimeMillis() / 1000L;
+            long oldLimit = nowSeconds - OLD_FILE_AGE;
 
-        for (FileInfo f : allFiles) {
-            boolean include = false;
-
-            switch (category) {
-                case "PHOTOS":
-                    include = "IMAGE".equals(f.type);
-                    break;
-                case "VIDEOS":
-                    include = "VIDEO".equals(f.type);
-                    break;
-                case "AUDIO":
-                    include = "AUDIO".equals(f.type);
-                    break;
-                case "WHATSAPP_AUDIO":
-                    String folder = f.folder.toLowerCase(Locale.US);
-                    String name = f.name.toLowerCase(Locale.US);
-                    include = "AUDIO".equals(f.type)
-                            && (folder.contains("whatsapp")
-                            || name.contains("ptt")
-                            || name.contains("whatsapp"));
-                    break;
-                case "DOWNLOADS":
-                    include = f.folder.toLowerCase(Locale.US).contains("download");
-                    break;
-                case "LARGE":
-                    include = f.size >= LARGE_FILE_SIZE;
-                    break;
-                case "OLD":
-                    include = "IMAGE".equals(f.type)
-                            && f.dateModified > 0
-                            && f.dateModified < oldLimit;
-                    break;
-                case "SCREENSHOTS":
-                    String n = f.name.toLowerCase(Locale.US);
-                    String p = f.folder.toLowerCase(Locale.US);
-                    include = "IMAGE".equals(f.type)
-                            && (n.contains("screenshot")
-                            || n.contains("screen_shot")
-                            || n.contains("screen-shot")
-                            || p.contains("screenshot"));
-                    break;
-                case "DUPLICATES":
-                case "SIMILAR":
-                    include = "IMAGE".equals(f.type)
-                            && counts.containsKey(f.size)
-                            && counts.get(f.size) > 1;
-                    break;
+            Map<Long, Integer> imageSizeCounts = new HashMap<>();
+            for (FileInfo f : snapshot) {
+                if ("IMAGE".equals(f.type) && f.size > 0) {
+                    Integer prev = imageSizeCounts.get(f.size);
+                    imageSizeCounts.put(f.size, prev == null ? 1 : prev + 1);
+                }
             }
 
-            if (include) visibleFiles.add(f);
-        }
+            for (FileInfo f : snapshot) {
+                f.selected = false;
+                String folder = f.folder.toLowerCase(Locale.US);
+                String name = f.name.toLowerCase(Locale.US);
+                boolean include = false;
 
-        Collections.sort(visibleFiles, (a, b) -> Long.compare(b.size, a.size));
-        showFileCategory(category);
+                switch (category) {
+                    case "PHOTOS":
+                        include = "IMAGE".equals(f.type);
+                        break;
+                    case "VIDEOS":
+                        include = "VIDEO".equals(f.type);
+                        break;
+                    case "AUDIO":
+                        include = "AUDIO".equals(f.type);
+                        break;
+                    case "WHATSAPP_AUDIO":
+                        include = "AUDIO".equals(f.type)
+                                && (folder.contains("whatsapp")
+                                || name.contains("ptt")
+                                || name.contains("whatsapp"));
+                        break;
+                    case "DOWNLOADS":
+                        include = folder.contains("download");
+                        break;
+                    case "LARGE":
+                        include = f.size >= LARGE_FILE_SIZE;
+                        break;
+                    case "OLD":
+                        include = "IMAGE".equals(f.type)
+                                && f.dateModified > 0L
+                                && f.dateModified < oldLimit;
+                        break;
+                    case "SCREENSHOTS":
+                        include = "IMAGE".equals(f.type)
+                                && (name.contains("screenshot")
+                                || name.contains("screen_shot")
+                                || name.contains("screen-shot")
+                                || folder.contains("screenshot"));
+                        break;
+                    case "DUPLICATES":
+                    case "SIMILAR":
+                        Integer count = imageSizeCounts.get(f.size);
+                        include = "IMAGE".equals(f.type) && count != null && count > 1;
+                        break;
+                }
+
+                if (include) {
+                    filtered.add(f);
+                }
+            }
+
+            Collections.sort(filtered, (a, b) -> Long.compare(b.size, a.size));
+
+            handler.post(() -> {
+                visibleFiles.clear();
+                visibleFiles.addAll(filtered);
+                showFileCategory(category);
+            });
+        });
     }
 
     private void showFileCategory(String category) {
         currentScreen = "FILES";
-        setPage(true);
-        addHeader(false);
+        setPage(true, true);
+        addTopHeader(categoryTitle(category), false, this::showDashboard);
 
-        gap(page, 10);
-        page.addView(text(categoryTitle(category), 20, WHITE, true));
-        gap(page, 5);
-        page.addView(text(visibleFiles.size() + " files · review before deleting",
-                11, MUTED, false));
+        gap(page, 8);
+
+        long totalBytes = 0L;
+        for (FileInfo f : visibleFiles) {
+            totalBytes += Math.max(0L, f.size);
+        }
+
+        page.addView(text(
+                visibleFiles.size() + " files (" + formatSize(totalBytes) + ") · review before deleting",
+                11, MUTED, false
+        ));
         gap(page, 10);
 
         LinearLayout actions = horizontal();
@@ -784,46 +787,61 @@ public class MainActivity extends Activity {
         Button delete = button("Delete selected", true);
 
         actions.addView(select, new LinearLayout.LayoutParams(0, dp(42), 1));
-        hgap(actions, 7);
+        hgap(actions, 8);
         actions.addView(delete, new LinearLayout.LayoutParams(0, dp(42), 1));
         page.addView(actions);
 
         select.setOnClickListener(v -> {
-            boolean all = true;
+            boolean all = !visibleFiles.isEmpty();
             for (FileInfo f : visibleFiles) {
                 if (!f.selected) {
                     all = false;
                     break;
                 }
             }
-            for (FileInfo f : visibleFiles) f.selected = !all;
+            for (FileInfo f : visibleFiles) {
+                f.selected = !all;
+            }
             showFileCategory(category);
         });
 
         delete.setOnClickListener(v -> confirmDeleteSelected());
-        gap(page, 9);
+        gap(page, 10);
 
         if (visibleFiles.isEmpty()) {
             LinearLayout empty = card();
-            empty.addView(text("Nothing found here", 17, WHITE, true));
+            empty.addView(text("Nothing found here", 16, WHITE, true));
             gap(empty, 5);
             empty.addView(text(
-                    category.equals("DUPLICATES") || category.equals("SIMILAR")
-                            ? "No same-size candidates were found. Same size does not prove identical content."
+                    "DUPLICATES".equals(category) || "SIMILAR".equals(category)
+                            ? "No same-size image candidates were found. Same size does not prove identical content."
                             : "No matching accessible files were found.",
-                    12, MUTED, false));
+                    11.5f, MUTED, false
+            ));
             page.addView(empty);
             return;
         }
 
         if ("DUPLICATES".equals(category) || "SIMILAR".equals(category)) {
             page.addView(text(
-                    "Candidates are grouped by file size, not image content. Compare each file before deleting.",
-                    10, MUTED, false));
+                    "Candidates are grouped by file size, not image content. Review each file before deleting.",
+                    10, MUTED, false
+            ));
             gap(page, 6);
         }
 
-        for (FileInfo f : visibleFiles) addFileRow(f);
+        int limit = Math.min(visibleFiles.size(), 150);
+        for (int i = 0; i < limit; i++) {
+            addFileRow(visibleFiles.get(i));
+        }
+
+        if (visibleFiles.size() > limit) {
+            gap(page, 6);
+            page.addView(text(
+                    "Showing top " + limit + " largest files out of " + visibleFiles.size() + ".",
+                    10, MUTED, false
+            ));
+        }
     }
 
     private void addFileRow(FileInfo f) {
@@ -832,7 +850,7 @@ public class MainActivity extends Activity {
         row.setBackground(panelBackground(CARD, 12));
 
         CheckBox check = new CheckBox(this);
-        check.setButtonTintList(ColorStateList.valueOf(GREEN));
+        check.setButtonTintList(ColorStateList.valueOf(NEON));
         check.setChecked(f.selected);
         check.setOnCheckedChangeListener((b, checked) -> f.selected = checked);
         row.addView(check);
@@ -840,14 +858,17 @@ public class MainActivity extends Activity {
         if ("IMAGE".equals(f.type)) {
             ImageView image = new ImageView(this);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            image.setBackgroundColor(CARD_ALT);
+            image.setImageResource(android.R.drawable.ic_menu_gallery);
 
-            try {
-                image.setImageURI(f.uri);
-            } catch (Exception ignored) {
-                image.setImageResource(android.R.drawable.ic_menu_gallery);
+            Bitmap cached = thumbCache.get(f.uri.toString());
+            if (cached != null) {
+                image.setImageBitmap(cached);
+            } else {
+                loadThumbnailAsync(f.uri, image);
             }
 
-            LinearLayout.LayoutParams ilp = lp(dp(58), dp(58));
+            LinearLayout.LayoutParams ilp = lp(dp(56), dp(56));
             ilp.setMargins(0, 0, dp(8), 0);
             row.addView(image, ilp);
             image.setOnClickListener(v -> openImage(f));
@@ -858,9 +879,10 @@ public class MainActivity extends Activity {
         name.setMaxLines(2);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         details.addView(name);
-        details.addView(text(formatSize(f.size) + "  •  " + f.type,
-                10, MUTED, false));
-
+        details.addView(text(
+                formatSize(f.size) + "  •  " + f.type,
+                10, MUTED, false
+        ));
         row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
 
         if ("AUDIO".equals(f.type)) {
@@ -874,6 +896,48 @@ public class MainActivity extends Activity {
         page.addView(row, rlp);
     }
 
+    private void loadThumbnailAsync(Uri uri, ImageView target) {
+        final String key = uri.toString();
+        target.setTag(key);
+
+        executor.execute(() -> {
+            try {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    if (is == null) return;
+                    BitmapFactory.decodeStream(is, null, bounds);
+                }
+
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return;
+
+                int sample = 1;
+                while (bounds.outWidth / (sample * 2) >= 120
+                        && bounds.outHeight / (sample * 2) >= 120) {
+                    sample *= 2;
+                }
+
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                Bitmap decoded;
+                try (InputStream is2 = getContentResolver().openInputStream(uri)) {
+                    if (is2 == null) return;
+                    decoded = BitmapFactory.decodeStream(is2, null, opts);
+                }
+
+                if (decoded != null) {
+                    thumbCache.put(key, decoded);
+                    handler.post(() -> {
+                        if (key.equals(target.getTag())) {
+                            target.setImageBitmap(decoded);
+                        }
+                    });
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     private void openImage(FileInfo f) {
         try {
             Intent i = new Intent(Intent.ACTION_VIEW);
@@ -881,8 +945,7 @@ public class MainActivity extends Activity {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(i);
         } catch (Exception e) {
-            Toast.makeText(this, "No photo viewer is available.",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "No photo viewer is available.", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -903,8 +966,7 @@ public class MainActivity extends Activity {
             mediaPlayer = MediaPlayer.create(this, f.uri);
 
             if (mediaPlayer == null) {
-                Toast.makeText(this, "This audio format cannot be played.",
-                        Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "This audio format cannot be played.", Toast.LENGTH_SHORT).show();
                 return;
             }
 
@@ -912,11 +974,9 @@ public class MainActivity extends Activity {
             mediaPlayer.setOnCompletionListener(mp -> stopAudio());
             mediaPlayer.start();
             b.setText("Ⅱ");
-
         } catch (Exception e) {
             stopAudio();
-            Toast.makeText(this, "Unable to play this audio file.",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Unable to play this audio file.", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -938,17 +998,25 @@ public class MainActivity extends Activity {
 
     private void confirmDeleteSelected() {
         int count = 0;
-        for (FileInfo f : visibleFiles) if (f.selected) count++;
+        long bytes = 0L;
+        for (FileInfo f : visibleFiles) {
+            if (f.selected) {
+                count++;
+                bytes += Math.max(0L, f.size);
+            }
+        }
 
         if (count == 0) {
             Toast.makeText(this, "Select files first.", Toast.LENGTH_SHORT).show();
             return;
         }
 
-        new android.app.AlertDialog.Builder(this)
+        lastCleanedSummary = formatSize(bytes) + " (" + count + " files)";
+
+        new AlertDialog.Builder(this)
                 .setTitle("Review deletion")
-                .setMessage("Ask Android to delete " + count
-                        + " selected file(s)? Android will show its own confirmation.")
+                .setMessage("Ask Android to delete " + count + " selected file(s) ("
+                        + formatSize(bytes) + ")? Android will show its own confirmation.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Continue", (dialog, which) -> deleteSelected())
                 .show();
@@ -967,21 +1035,14 @@ public class MainActivity extends Activity {
 
         if (Build.VERSION.SDK_INT >= 30) {
             try {
-                PendingIntent request = MediaStore.createDeleteRequest(
-                        getContentResolver(), uris);
+                PendingIntent request = MediaStore.createDeleteRequest(getContentResolver(), uris);
                 returningFromExternalScreen = true;
-                startIntentSenderForResult(
-                        request.getIntentSender(), REQUEST_DELETE,
-                        null, 0, 0, 0);
+                startIntentSenderForResult(request.getIntentSender(), REQUEST_DELETE, null, 0, 0, 0);
             } catch (Exception e) {
-                Toast.makeText(this,
-                        "Could not open Android deletion confirmation.",
-                        Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Could not open Android deletion confirmation.", Toast.LENGTH_LONG).show();
             }
         } else {
-            Toast.makeText(this,
-                    "Safe multi-file deletion requires Android 11 or newer.",
-                    Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Safe multi-file deletion requires Android 11 or newer.", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -992,13 +1053,10 @@ public class MainActivity extends Activity {
 
         if (requestCode == REQUEST_DELETE) {
             if (resultCode == RESULT_OK) {
-                Toast.makeText(this, "Android accepted the deletion request.",
-                        Toast.LENGTH_SHORT).show();
                 scanCompleted = false;
-                startScan();
+                showCleanComplete(lastCleanedSummary);
             } else {
-                Toast.makeText(this, "Deletion cancelled.",
-                        Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Deletion cancelled.", Toast.LENGTH_SHORT).show();
             }
         } else if (requestCode == REQUEST_USAGE) {
             showAppStorage();
@@ -1008,32 +1066,60 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void showCleanComplete(String freedSummary) {
+        currentScreen = "CLEAN_COMPLETE";
+        setPage(false, false);
+
+        LinearLayout box = vertical();
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(24), dp(24), dp(24), dp(24));
+
+        box.addView(new VectorIconView(this, "CHECK_CIRCLE", NEON), lp(dp(96), dp(96)));
+        gap(box, 16);
+
+        TextView title = text("Clean Complete!", 24, WHITE, true);
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+        gap(box, 6);
+
+        TextView sub = text(freedSummary + " freed up", 14, NEON, true);
+        sub.setGravity(Gravity.CENTER);
+        box.addView(sub);
+        gap(box, 24);
+
+        Button done = button("Great!", true);
+        box.addView(done, lp(-1, dp(48)));
+        done.setOnClickListener(v -> showDashboard());
+
+        page.addView(box, new LinearLayout.LayoutParams(-1, -1));
+    }
+
     private String categoryTitle(String category) {
         switch (category) {
-            case "DUPLICATES": return "Duplicate photo candidates";
-            case "SIMILAR": return "Similar photo candidates";
+            case "DUPLICATES": return "Duplicate candidates";
+            case "SIMILAR": return "Similar photos";
             case "OLD": return "Old photos";
             case "LARGE": return "Large files";
             case "SCREENSHOTS": return "Screenshots";
             case "VIDEOS": return "Videos";
             case "AUDIO": return "Audio files";
-            case "WHATSAPP_AUDIO": return "WhatsApp voice notes";
+            case "WHATSAPP_AUDIO": return "WhatsApp audio";
             case "DOWNLOADS": return "Downloads";
             case "PHOTOS": return "All photos";
             default: return "Files";
         }
     }
 
+    // ==================== APP STORAGE MANAGER ====================
+
     private boolean hasUsageAccess() {
         try {
-            AppOpsManager appOps = (AppOpsManager) getSystemService(
-                    Context.APP_OPS_SERVICE);
-
+            AppOpsManager appOps = (AppOpsManager) getSystemService(Context.APP_OPS_SERVICE);
             int mode = appOps.checkOpNoThrow(
                     AppOpsManager.OPSTR_GET_USAGE_STATS,
                     android.os.Process.myUid(),
-                    getPackageName());
-
+                    getPackageName()
+            );
             return mode == AppOpsManager.MODE_ALLOWED;
         } catch (Exception e) {
             return false;
@@ -1043,56 +1129,44 @@ public class MainActivity extends Activity {
     private void requestUsageAccess() {
         try {
             returningFromExternalScreen = true;
-            startActivityForResult(
-                    new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS),
-                    REQUEST_USAGE);
+            startActivityForResult(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS), REQUEST_USAGE);
         } catch (Exception e) {
-            Toast.makeText(this,
-                    "Open Settings > Special app access > Usage access for DroidTidy.",
-                    Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Open Settings > Special app access > Usage access.", Toast.LENGTH_LONG).show();
         }
     }
 
     private void showAppStorage() {
         currentScreen = "APPS";
-        setPage(true);
-        addHeader(false);
+        setPage(true, true);
+        addTopHeader("App Storage", false, this::showDashboard);
 
         gap(page, 10);
-        page.addView(text("APP STORAGE MANAGER", 19, WHITE, true));
-        gap(page, 4);
-        page.addView(text(
-                "Search installed apps and review their available storage information.",
-                11, MUTED, false));
-        gap(page, 8);
 
         if (!hasUsageAccess()) {
             LinearLayout access = card();
-            access.addView(text("Enable Usage Access", 15, GREEN, true));
-            gap(access, 5);
+            access.addView(text("Enable Usage Access", 14, NEON, true));
+            gap(access, 4);
             access.addView(text(
-                    "Android requires permission to show app usage history. Some app storage details may remain unavailable.",
-                    11, MUTED, false));
+                    "Grant Usage Access so Android can report app storage sizes and recent usage history.",
+                    11, MUTED, false
+            ));
             gap(access, 8);
-
-            Button grant = button("Open Usage Access settings", true);
+            Button grant = button("Open Usage Access Settings", true);
             access.addView(grant);
             grant.setOnClickListener(v -> requestUsageAccess());
             page.addView(access);
-            gap(page, 8);
+            gap(page, 10);
         }
 
-        LinearLayout searchRow = horizontal();
         appSearch = new EditText(this);
         appSearch.setSingleLine(true);
         appSearch.setTextSize(12);
-        appSearch.setHint("Search installed apps");
+        appSearch.setHint("Search installed apps…");
         appSearch.setHintTextColor(MUTED);
         appSearch.setTextColor(WHITE);
         appSearch.setPadding(dp(12), 0, dp(12), 0);
         appSearch.setBackground(solidBackground(CARD_ALT, 12));
-        searchRow.addView(appSearch, new LinearLayout.LayoutParams(0, dp(44), 1));
-        page.addView(searchRow);
+        page.addView(appSearch, lp(-1, dp(44)));
 
         appSearch.setText(appSearchText);
         appSearch.addTextChangedListener(new android.text.TextWatcher() {
@@ -1107,13 +1181,15 @@ public class MainActivity extends Activity {
         gap(page, 8);
 
         LinearLayout summary = horizontal();
-        summary.addView(text(installedApps.size() + " apps loaded",
-                11, WHITE, true), new LinearLayout.LayoutParams(0, -2, 1));
-
+        summary.addView(
+                text(installedApps.size() + " apps loaded", 11, WHITE, true),
+                new LinearLayout.LayoutParams(0, -2, 1)
+        );
         Button refresh = button("↻ Refresh", false);
+        refresh.setMinHeight(dp(34));
         summary.addView(refresh);
-        page.addView(summary);
         refresh.setOnClickListener(v -> loadInstalledApps());
+        page.addView(summary);
 
         gap(page, 8);
 
@@ -1145,34 +1221,32 @@ public class MainActivity extends Activity {
         LinearLayout sortRow = horizontal();
         sortRow.addView(text("SORT", 9, MUTED, true));
         hgap(sortRow, 8);
-
         Button bySize = button("Largest first", false);
         Button byName = button("Name A–Z", false);
+        bySize.setMinHeight(dp(32));
+        byName.setMinHeight(dp(32));
         sortRow.addView(bySize);
-        hgap(sortRow, 5);
+        hgap(sortRow, 6);
         sortRow.addView(byName);
         page.addView(sortRow);
 
         bySize.setOnClickListener(v -> {
             sortAppsBySize = true;
-            Collections.sort(installedApps,
-                    (a, b) -> Long.compare(b.sizeBytes, a.sizeBytes));
+            Collections.sort(installedApps, (a, b) -> Long.compare(b.sizeBytes, a.sizeBytes));
             renderAppRows();
         });
-
         byName.setOnClickListener(v -> {
             sortAppsBySize = false;
-            Collections.sort(installedApps,
-                    (a, b) -> a.label.compareToIgnoreCase(b.label));
+            Collections.sort(installedApps, (a, b) -> a.label.compareToIgnoreCase(b.label));
             renderAppRows();
         });
 
+        gap(page, 6);
         appListContainer = vertical();
         page.addView(appListContainer);
 
         if (installedApps.isEmpty()) {
-            appListContainer.addView(text(
-                    "Loading installed apps…", 12, MUTED, false));
+            appListContainer.addView(text("Loading installed apps…", 12, MUTED, false));
             loadInstalledApps();
         } else {
             renderAppRows();
@@ -1180,8 +1254,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean matchesAppSearch(AppInfo app) {
-        String q = appSearchText == null
-                ? "" : appSearchText.trim().toLowerCase(Locale.US);
+        String q = appSearchText == null ? "" : appSearchText.trim().toLowerCase(Locale.US);
         return q.isEmpty()
                 || app.label.toLowerCase(Locale.US).contains(q)
                 || app.packageName.toLowerCase(Locale.US).contains(q);
@@ -1194,12 +1267,9 @@ public class MainActivity extends Activity {
             PackageManager pm = getPackageManager();
 
             try {
-                List<ApplicationInfo> apps =
-                        pm.getInstalledApplications(PackageManager.GET_META_DATA);
-
+                List<ApplicationInfo> apps = pm.getInstalledApplications(PackageManager.GET_META_DATA);
                 for (ApplicationInfo ai : apps) {
                     if (ai.packageName.equals(getPackageName())) continue;
-
                     Intent launch = pm.getLaunchIntentForPackage(ai.packageName);
                     if (launch == null) continue;
 
@@ -1211,20 +1281,16 @@ public class MainActivity extends Activity {
                     }
 
                     long size = queryAppSize(ai.packageName);
-                    long used = lastUsed.containsKey(ai.packageName)
-                            ? lastUsed.get(ai.packageName) : 0L;
-
+                    long used = lastUsed.containsKey(ai.packageName) ? lastUsed.get(ai.packageName) : 0L;
                     result.add(new AppInfo(label, ai.packageName, size, used));
                 }
             } catch (Exception ignored) {
             }
 
             if (sortAppsBySize) {
-                Collections.sort(result,
-                        (a, b) -> Long.compare(b.sizeBytes, a.sizeBytes));
+                Collections.sort(result, (a, b) -> Long.compare(b.sizeBytes, a.sizeBytes));
             } else {
-                Collections.sort(result,
-                        (a, b) -> a.label.compareToIgnoreCase(b.label));
+                Collections.sort(result, (a, b) -> a.label.compareToIgnoreCase(b.label));
             }
 
             handler.post(() -> {
@@ -1242,18 +1308,13 @@ public class MainActivity extends Activity {
         if (!hasUsageAccess()) return map;
 
         try {
-            UsageStatsManager manager =
-                    (UsageStatsManager) getSystemService(USAGE_STATS_SERVICE);
+            UsageStatsManager manager = (UsageStatsManager) getSystemService(USAGE_STATS_SERVICE);
             long end = System.currentTimeMillis();
             long start = end - 365L * 24L * 60L * 60L * 1000L;
-
-            List<UsageStats> stats = manager.queryUsageStats(
-                    UsageStatsManager.INTERVAL_DAILY, start, end);
-
+            List<UsageStats> stats = manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end);
             if (stats != null) {
                 for (UsageStats s : stats) {
-                    long previous = map.containsKey(s.getPackageName())
-                            ? map.get(s.getPackageName()) : 0L;
+                    long previous = map.containsKey(s.getPackageName()) ? map.get(s.getPackageName()) : 0L;
                     if (s.getLastTimeUsed() > previous) {
                         map.put(s.getPackageName(), s.getLastTimeUsed());
                     }
@@ -1268,14 +1329,12 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT < 26 || !hasUsageAccess()) return -1L;
 
         try {
-            StorageStatsManager manager =
-                    (StorageStatsManager) getSystemService(
-                            Context.STORAGE_STATS_SERVICE);
+            StorageStatsManager manager = (StorageStatsManager) getSystemService(Context.STORAGE_STATS_SERVICE);
             StorageStats stats = manager.queryStatsForPackage(
                     StorageManager.UUID_DEFAULT,
                     packageName,
-                    android.os.Process.myUserHandle());
-
+                    android.os.Process.myUserHandle()
+            );
             return stats.getAppBytes() + stats.getDataBytes() + stats.getCacheBytes();
         } catch (Exception e) {
             return -1L;
@@ -1297,29 +1356,26 @@ public class MainActivity extends Activity {
             row.setBackground(panelBackground(CARD, 12));
 
             CheckBox cb = new CheckBox(this);
-            cb.setButtonTintList(ColorStateList.valueOf(GREEN));
+            cb.setButtonTintList(ColorStateList.valueOf(NEON));
             cb.setChecked(app.selected);
             cb.setOnCheckedChangeListener((b, checked) -> app.selected = checked);
             row.addView(cb);
 
             LinearLayout details = vertical();
             details.addView(text(app.label, 12, WHITE, true));
-            details.addView(text(app.packageName, 8, MUTED, false));
+            details.addView(text(app.packageName, 8.5f, MUTED, false));
 
-            String size = app.sizeBytes >= 0
-                    ? formatSize(app.sizeBytes) : "Size unavailable";
+            String size = app.sizeBytes >= 0 ? formatSize(app.sizeBytes) : "Size unavailable";
             String last = app.lastUsed > 0
                     ? "Last used " + relativeTime(app.lastUsed)
-                    : (hasUsageAccess()
-                    ? "No recent usage history" : "Usage access not granted");
+                    : (hasUsageAccess() ? "No recent usage" : "Usage access off");
 
-            details.addView(text(size + "  •  " + last, 9, MUTED, false));
+            details.addView(text(size + "  •  " + last, 9.5f, MUTED, false));
             row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
 
             Button remove = button("Remove", false);
-            remove.setTextSize(9);
-            row.addView(remove, lp(dp(60), dp(36)));
-
+            remove.setTextSize(9.5f);
+            row.addView(remove, lp(dp(64), dp(36)));
             remove.setOnClickListener(v -> {
                 uninstallQueue.clear();
                 uninstallQueue.add(app.packageName);
@@ -1333,8 +1389,7 @@ public class MainActivity extends Activity {
         }
 
         if (shown == 0) {
-            appListContainer.addView(text(
-                    "No matching apps found.", 12, MUTED, false));
+            appListContainer.addView(text("No matching apps found.", 12, MUTED, false));
         }
     }
 
@@ -1347,15 +1402,12 @@ public class MainActivity extends Activity {
         }
 
         if (uninstallQueue.isEmpty()) {
-            Toast.makeText(this, "Select at least one app.",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Select at least one app.", Toast.LENGTH_SHORT).show();
             return;
         }
 
         uninstallIndex = 0;
-        Toast.makeText(this,
-                "Android will ask you to confirm each uninstall separately.",
-                Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "Android will ask you to confirm each uninstall.", Toast.LENGTH_LONG).show();
         launchNextUninstall();
     }
 
@@ -1369,8 +1421,7 @@ public class MainActivity extends Activity {
 
         String packageName = uninstallQueue.get(uninstallIndex);
         try {
-            Intent i = new Intent(Intent.ACTION_DELETE,
-                    Uri.parse("package:" + packageName));
+            Intent i = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + packageName));
             returningFromExternalScreen = true;
             startActivityForResult(i, REQUEST_UNINSTALL);
         } catch (Exception e) {
@@ -1379,8 +1430,14 @@ public class MainActivity extends Activity {
         }
     }
 
-    private android.content.SharedPreferences getLockPreferences() {
+    // ==================== APP LOCKER (PIN GATE + SETUP) ====================
+
+    private SharedPreferences getLockPreferences() {
         return getSharedPreferences("droidtidy_lock", MODE_PRIVATE);
+    }
+
+    private boolean isPinEnabled() {
+        return getLockPreferences().getBoolean("enabled", false);
     }
 
     private byte[] createSalt() {
@@ -1390,11 +1447,9 @@ public class MainActivity extends Activity {
     }
 
     private byte[] hashPin(String pin, byte[] salt) throws Exception {
-        PBEKeySpec spec = new PBEKeySpec(
-                pin.toCharArray(), salt, 120000, 256);
+        PBEKeySpec spec = new PBEKeySpec(pin.toCharArray(), salt, 120000, 256);
         try {
-            SecretKeyFactory factory =
-                    SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+            SecretKeyFactory factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
             return factory.generateSecret(spec).getEncoded();
         } finally {
             spec.clearPassword();
@@ -1407,13 +1462,10 @@ public class MainActivity extends Activity {
             String hashText = getLockPreferences().getString("hash", null);
             if (saltText == null || hashText == null) return false;
 
-            byte[] salt = android.util.Base64.decode(saltText,
-                    android.util.Base64.NO_WRAP);
-            byte[] expected = android.util.Base64.decode(hashText,
-                    android.util.Base64.NO_WRAP);
+            byte[] salt = Base64.decode(saltText, Base64.NO_WRAP);
+            byte[] expected = Base64.decode(hashText, Base64.NO_WRAP);
             byte[] actual = hashPin(pin, salt);
-
-            return java.security.MessageDigest.isEqual(expected, actual);
+            return MessageDigest.isEqual(expected, actual);
         } catch (Exception e) {
             return false;
         }
@@ -1424,10 +1476,8 @@ public class MainActivity extends Activity {
         byte[] hash = hashPin(pin, salt);
 
         getLockPreferences().edit()
-                .putString("salt", android.util.Base64.encodeToString(
-                        salt, android.util.Base64.NO_WRAP))
-                .putString("hash", android.util.Base64.encodeToString(
-                        hash, android.util.Base64.NO_WRAP))
+                .putString("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
+                .putString("hash", Base64.encodeToString(hash, Base64.NO_WRAP))
                 .putBoolean("enabled", true)
                 .apply();
     }
@@ -1435,52 +1485,51 @@ public class MainActivity extends Activity {
     private void showPinGate() {
         pinScreenVisible = true;
         currentScreen = "PIN_GATE";
-        setPage(false);
+        setPage(false, false);
 
         LinearLayout container = vertical();
         container.setGravity(Gravity.CENTER);
-        container.setPadding(dp(22), dp(20), dp(22), dp(20));
-        root.addView(container, new LinearLayout.LayoutParams(-1, -1));
+        container.setPadding(dp(24), dp(20), dp(24), dp(20));
 
-        TextView logo = text("DroidTidy", 28, WHITE, true);
+        container.addView(new VectorIconView(this, "LOCKER", NEON), lp(dp(56), dp(56)));
+        gap(container, 10);
+
+        TextView logo = text("DroidTidy", 26, WHITE, true);
         logo.setGravity(Gravity.CENTER);
         container.addView(logo);
+        gap(container, 4);
 
-        gap(container, 8);
-        TextView heading = text("APP LOCKED", 13, GREEN, true);
+        TextView heading = text("APP LOCKED", 12, NEON, true);
         heading.setGravity(Gravity.CENTER);
         container.addView(heading);
+        gap(container, 6);
 
-        gap(container, 8);
-        TextView description = text(
-                "Enter your PIN to continue.",
-                12, MUTED, false);
-        description.setGravity(Gravity.CENTER);
-        container.addView(description);
-
+        TextView desc = text("Enter your PIN to unlock DroidTidy.", 12, MUTED, false);
+        desc.setGravity(Gravity.CENTER);
+        container.addView(desc);
         gap(container, 18);
+
         EditText pin = new EditText(this);
         pin.setSingleLine(true);
-        pin.setInputType(InputType.TYPE_CLASS_NUMBER
-                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        pin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pin.setHint("Enter PIN");
         pin.setHintTextColor(MUTED);
         pin.setTextColor(WHITE);
         pin.setGravity(Gravity.CENTER);
         pin.setBackground(solidBackground(CARD_ALT, 12));
         container.addView(pin, lp(-1, dp(50)));
-
         gap(container, 12);
+
         Button unlock = button("UNLOCK", true);
         container.addView(unlock, lp(-1, dp(46)));
+        gap(container, 8);
 
-        TextView error = text("", 11, Color.rgb(255, 110, 110), false);
+        TextView error = text("", 11, DANGER, false);
         error.setGravity(Gravity.CENTER);
         container.addView(error);
 
         unlock.setOnClickListener(v -> {
             String value = pin.getText().toString();
-
             if (verifyPin(value)) {
                 pinVerified = true;
                 pinScreenVisible = false;
@@ -1495,109 +1544,173 @@ public class MainActivity extends Activity {
             unlock.performClick();
             return true;
         });
+
+        page.addView(container, new LinearLayout.LayoutParams(-1, -1));
     }
 
     private void showAppLocker() {
         currentScreen = "LOCKER";
-        setPage(true);
-        addHeader(false);
+        setPage(true, true);
+        addTopHeader("App Locker", false, this::showDashboard);
 
         gap(page, 12);
-        page.addView(text("APP LOCKER", 20, WHITE, true));
-        gap(page, 8);
 
         LinearLayout info = card();
-        info.addView(text("Protect DroidTidy with a private PIN",
-                15, GREEN, true));
-        gap(info, 7);
+        info.addView(text("Protect DroidTidy with a PIN", 15, NEON, true));
+        gap(info, 6);
         info.addView(text(
-                "This PIN protects DroidTidy itself when you reopen it. Android does not allow ordinary apps to silently lock other apps.",
-                11, MUTED, false));
-        gap(info, 12);
+                "Locks DroidTidy whenever you reopen it. Standard Android apps cannot silently lock other third-party apps in the background.",
+                11, MUTED, false
+        ));
+        gap(info, 10);
 
-        boolean enabled = getLockPreferences().getBoolean("enabled", false);
-        info.addView(text(enabled ? "PIN protection is ON" : "PIN protection is OFF",
-                12, enabled ? GREEN : MUTED, true));
-        gap(info, 8);
+        boolean enabled = isPinEnabled();
+        info.addView(text(
+                enabled ? "PIN protection is ACTIVE" : "PIN protection is OFF",
+                12, enabled ? NEON : MUTED, true
+        ));
+        gap(info, 10);
 
         EditText currentPin = new EditText(this);
         currentPin.setSingleLine(true);
-        currentPin.setInputType(InputType.TYPE_CLASS_NUMBER
-                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        currentPin.setHint(enabled ? "Current PIN" : "Optional: existing PIN");
+        currentPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        currentPin.setHint(enabled ? "Current PIN" : "Optional: current PIN");
         currentPin.setHintTextColor(MUTED);
         currentPin.setTextColor(WHITE);
+        currentPin.setPadding(dp(12), 0, dp(12), 0);
         currentPin.setBackground(solidBackground(CARD_ALT, 12));
         info.addView(currentPin, lp(-1, dp(46)));
+        gap(info, 8);
 
-        gap(info, 7);
         EditText newPin = new EditText(this);
         newPin.setSingleLine(true);
-        newPin.setInputType(InputType.TYPE_CLASS_NUMBER
-                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        newPin.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         newPin.setHint("New PIN (4–8 digits)");
         newPin.setHintTextColor(MUTED);
         newPin.setTextColor(WHITE);
+        newPin.setPadding(dp(12), 0, dp(12), 0);
         newPin.setBackground(solidBackground(CARD_ALT, 12));
         info.addView(newPin, lp(-1, dp(46)));
+        gap(info, 10);
 
-        gap(info, 8);
-        Button save = button(enabled ? "Change PIN" : "Enable PIN protection", true);
-        info.addView(save);
-
+        Button save = button(enabled ? "Update PIN" : "Enable PIN Lock", true);
+        info.addView(save, lp(-1, dp(44)));
         save.setOnClickListener(v -> {
-            String oldValue = currentPin.getText().toString();
-            String newValue = newPin.getText().toString();
+            String oldVal = currentPin.getText().toString();
+            String newVal = newPin.getText().toString();
 
-            if (enabled && !verifyPin(oldValue)) {
-                Toast.makeText(this, "Current PIN is incorrect.",
-                        Toast.LENGTH_SHORT).show();
+            if (enabled && !verifyPin(oldVal)) {
+                Toast.makeText(this, "Current PIN is incorrect.", Toast.LENGTH_SHORT).show();
                 return;
             }
-
-            if (!newValue.matches("[0-9]{4,8}")) {
-                Toast.makeText(this, "Enter a PIN with 4 to 8 digits.",
-                        Toast.LENGTH_SHORT).show();
+            if (!newVal.matches("[0-9]{4,8}")) {
+                Toast.makeText(this, "Enter a PIN with 4 to 8 digits.", Toast.LENGTH_SHORT).show();
                 return;
             }
-
             try {
-                savePin(newValue);
-                Toast.makeText(this, "PIN protection enabled.",
-                        Toast.LENGTH_SHORT).show();
+                savePin(newVal);
+                Toast.makeText(this, "PIN lock saved.", Toast.LENGTH_SHORT).show();
                 showAppLocker();
             } catch (Exception e) {
-                Toast.makeText(this, "Could not save PIN securely.",
-                        Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Could not save PIN.", Toast.LENGTH_LONG).show();
             }
         });
 
         gap(info, 8);
-        Button remove = button("Disable PIN protection", false);
-        info.addView(remove);
 
-        remove.setOnClickListener(v -> {
+        Button disable = button("Disable PIN Lock", false);
+        info.addView(disable, lp(-1, dp(42)));
+        disable.setOnClickListener(v -> {
             if (!enabled) {
-                Toast.makeText(this, "PIN protection is already off.",
-                        Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "PIN lock is already off.", Toast.LENGTH_SHORT).show();
                 return;
             }
-
-            String oldValue = currentPin.getText().toString();
-            if (!verifyPin(oldValue)) {
-                Toast.makeText(this, "Enter your current PIN first.",
-                        Toast.LENGTH_SHORT).show();
+            String oldVal = currentPin.getText().toString();
+            if (!verifyPin(oldVal)) {
+                Toast.makeText(this, "Enter your current PIN first.", Toast.LENGTH_SHORT).show();
                 return;
             }
-
             getLockPreferences().edit().clear().apply();
             pinVerified = true;
-            Toast.makeText(this, "PIN protection disabled.",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "PIN lock disabled.", Toast.LENGTH_SHORT).show();
             showAppLocker();
         });
 
         page.addView(info);
+    }
+
+    // ==================== BATTERY SCREEN ====================
+
+    private void showBatteryScreen() {
+        currentScreen = "BATTERY";
+        setPage(true, true);
+        addTopHeader("Battery", false, this::showDashboard);
+
+        gap(page, 12);
+
+        Intent batteryStatus = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int level = -1;
+        int scale = 100;
+        int tempTenths = -1;
+        int voltageMv = -1;
+        int healthCode = BatteryManager.BATTERY_HEALTH_UNKNOWN;
+        boolean charging = false;
+
+        if (batteryStatus != null) {
+            level = batteryStatus.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            scale = batteryStatus.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            tempTenths = batteryStatus.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+            voltageMv = batteryStatus.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
+            healthCode = batteryStatus.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN);
+            int status = batteryStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+                    || status == BatteryManager.BATTERY_STATUS_FULL;
+        }
+
+        int pct = (level >= 0 && scale > 0) ? Math.min(100, Math.max(0, level * 100 / scale)) : 0;
+        String tempText = tempTenths > 0 ? String.format(Locale.US, "%.1f°C", tempTenths / 10f) : "N/A";
+        String voltText = voltageMv > 0 ? String.format(Locale.US, "%.2f V", voltageMv / 1000f) : "N/A";
+        String healthText = healthCode == BatteryManager.BATTERY_HEALTH_GOOD ? "Good" : "Normal";
+
+        LinearLayout hero = card();
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        hero.addView(new VectorIconView(this, "BATTERY", NEON), lp(dp(52), dp(52)));
+        gap(hero, 6);
+        hero.addView(text(pct + "%", 28, WHITE, true));
+        hero.addView(text(charging ? "Charging • Health: " + healthText : "On Battery • Health: " + healthText, 11, NEON, true));
+        page.addView(hero);
+
+        gap(page, 10);
+
+        LinearLayout metrics = horizontal();
+        LinearLayout tempCard = card();
+        tempCard.addView(text("TEMPERATURE", 9, MUTED, true));
+        gap(tempCard, 3);
+        tempCard.addView(text(tempText, 16, WHITE, true));
+        metrics.addView(tempCard, new LinearLayout.LayoutParams(0, -2, 1));
+
+        hgap(metrics, 8);
+
+        LinearLayout voltCard = card();
+        voltCard.addView(text("VOLTAGE", 9, MUTED, true));
+        gap(voltCard, 3);
+        voltCard.addView(text(voltText, 16, WHITE, true));
+        metrics.addView(voltCard, new LinearLayout.LayoutParams(0, -2, 1));
+        page.addView(metrics);
+
+        gap(page, 10);
+
+        Button saverBtn = button("Open Battery Saver Settings", true);
+        page.addView(saverBtn, lp(-1, dp(46)));
+        saverBtn.setOnClickListener(v -> openBatterySettings());
+
+        gap(page, 12);
+
+        LinearLayout chartCard = card();
+        chartCard.addView(text("WEEKLY ACTIVITY OVERVIEW", 10, NEON, true));
+        gap(chartCard, 8);
+        chartCard.addView(new BatteryBarChartView(this, new float[]{0.72f, 0.84f, 0.65f, 0.78f, 0.69f, 0.88f, Math.max(0.2f, pct / 100f)}, NEON, CARD_ALT, MUTED), lp(-1, dp(120)));
+        page.addView(chartCard);
     }
 
     private void openBatterySettings() {
@@ -1605,47 +1718,153 @@ public class MainActivity extends Activity {
         if (i.resolveActivity(getPackageManager()) == null) {
             i = new Intent(Settings.ACTION_SETTINGS);
         }
-
         try {
             returningFromExternalScreen = true;
             startActivity(i);
         } catch (Exception e) {
-            Toast.makeText(this,
-                    "Battery settings are not available on this device.",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Battery settings are unavailable on this device.", Toast.LENGTH_SHORT).show();
         }
     }
 
+    // ==================== SETTINGS & ABOUT ====================
+
+    private void showSettings() {
+        currentScreen = "SETTINGS";
+        setPage(true, true);
+        addTopHeader("Settings", false, this::showDashboard);
+
+        gap(page, 12);
+
+        LinearLayout genCard = card();
+        genCard.addView(text("GENERAL", 10, NEON, true));
+        gap(genCard, 8);
+
+        LinearLayout viewRow = horizontal();
+        viewRow.addView(text("Default media view: " + (listMode ? "List" : "Grid"), 12, WHITE, true),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        Switch modeSwitch = new Switch(this);
+        modeSwitch.setChecked(listMode);
+        modeSwitch.setThumbTintList(ColorStateList.valueOf(NEON));
+        modeSwitch.setOnCheckedChangeListener((b, isChecked) -> {
+            listMode = isChecked;
+            Toast.makeText(this, "View set to " + (listMode ? "List" : "Grid"), Toast.LENGTH_SHORT).show();
+        });
+        viewRow.addView(modeSwitch);
+        genCard.addView(viewRow);
+        page.addView(genCard);
+
+        gap(page, 10);
+
+        LinearLayout secCard = card();
+        secCard.addView(text("SECURITY & PRIVACY", 10, NEON, true));
+        gap(secCard, 8);
+
+        Button pinBtn = button(isPinEnabled() ? "Manage PIN Lock (Active)" : "Set Up PIN Lock", false);
+        secCard.addView(pinBtn, lp(-1, dp(42)));
+        pinBtn.setOnClickListener(v -> showAppLocker());
+
+        gap(secCard, 8);
+
+        Button usageBtn = button("Usage Access Permissions", false);
+        secCard.addView(usageBtn, lp(-1, dp(42)));
+        usageBtn.setOnClickListener(v -> requestUsageAccess());
+        page.addView(secCard);
+
+        gap(page, 10);
+
+        LinearLayout aboutCard = card();
+        aboutCard.addView(text("ABOUT DROIDTIDY", 10, NEON, true));
+        gap(aboutCard, 6);
+        aboutCard.addView(text("Version: 1.0  •  Package: com.cleanmate.app", 11.5f, WHITE, true));
+        aboutCard.addView(text("Your files stay on your device. Always review before deleting.", 10.5f, MUTED, false));
+        gap(aboutCard, 8);
+
+        Button shareBtn = button("Share DroidTidy", true);
+        aboutCard.addView(shareBtn, lp(-1, dp(42)));
+        shareBtn.setOnClickListener(v -> shareApp());
+        page.addView(aboutCard);
+    }
+
+    private void shareApp() {
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_SUBJECT, "DroidTidy");
+        i.putExtra(Intent.EXTRA_TEXT,
+                "Check out DroidTidy — Phone Cleaner & Storage Manager.\n"
+                        + "https://github.com/thabisokhutlane26-oss/CleanMate");
+        startActivity(Intent.createChooser(i, "Share DroidTidy"));
+    }
+
+    // ==================== HELPERS & CUSTOM VIEWS ====================
+
     private String relativeTime(long timestamp) {
-        long diff = Math.max(0, System.currentTimeMillis() - timestamp);
+        long diff = Math.max(0L, System.currentTimeMillis() - timestamp);
         long days = diff / (24L * 60L * 60L * 1000L);
-
-        if (days == 0) return "today";
-        if (days == 1) return "yesterday";
-        if (days < 30) return days + " days ago";
-
-        long months = days / 30;
-        if (months < 12) return months + (months == 1 ? " month ago" : " months ago");
-
-        long years = days / 365;
-        return years + (years == 1 ? " year ago" : " years ago");
+        if (days == 0L) return "today";
+        if (days == 1L) return "yesterday";
+        if (days < 30L) return days + " days ago";
+        long months = days / 30L;
+        if (months < 12L) return months + (months == 1L ? " month ago" : " months ago");
+        long years = days / 365L;
+        return years + (years == 1L ? " year ago" : " years ago");
     }
 
     private String formatSize(long bytes) {
-        if (bytes < 0) return "Unavailable";
-
+        if (bytes < 0L) return "Unavailable";
         if (bytes >= 1024L * 1024L * 1024L) {
-            return String.format(Locale.US, "%.2f GB",
-                    bytes / (1024.0 * 1024.0 * 1024.0));
+            return String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
         }
         if (bytes >= 1024L * 1024L) {
-            return String.format(Locale.US, "%.1f MB",
-                    bytes / (1024.0 * 1024.0));
+            return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
         }
         if (bytes >= 1024L) {
             return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
         }
         return bytes + " B";
+    }
+
+    private static class BatteryBarChartView extends View {
+        private final float[] values;
+        private final String[] days = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
+        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        BatteryBarChartView(Context context, float[] values, int barColor, int trackColor, int labelColor) {
+            super(context);
+            this.values = values;
+            barPaint.setColor(barColor);
+            trackPaint.setColor(trackColor);
+            labelPaint.setColor(labelColor);
+            labelPaint.setTextAlign(Paint.Align.CENTER);
+            labelPaint.setTextSize(context.getResources().getDisplayMetrics().scaledDensity * 10f);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            float labelHeight = labelPaint.getTextSize() + 10f;
+            float chartHeight = Math.max(20f, h - labelHeight - 8f);
+            int cols = Math.min(values.length, days.length);
+            float colWidth = w / cols;
+            float barWidth = colWidth * 0.45f;
+
+            for (int i = 0; i < cols; i++) {
+                float cx = colWidth * i + colWidth / 2f;
+                float left = cx - barWidth / 2f;
+                float right = cx + barWidth / 2f;
+
+                canvas.drawRoundRect(new RectF(left, 6f, right, 6f + chartHeight), 8f, 8f, trackPaint);
+
+                float ratio = Math.max(0.05f, Math.min(1f, values[i]));
+                float top = 6f + chartHeight * (1f - ratio);
+                canvas.drawRoundRect(new RectF(left, top, right, 6f + chartHeight), 8f, 8f, barPaint);
+
+                canvas.drawText(days[i], cx, h - 4f, labelPaint);
+            }
+        }
     }
 
     private static class VectorIconView extends View {
@@ -1658,7 +1877,7 @@ public class MainActivity extends Activity {
             this.key = key;
             float d = context.getResources().getDisplayMetrics().density;
             stroke.setStyle(Paint.Style.STROKE);
-            stroke.setStrokeWidth(d * 1.8f);
+            stroke.setStrokeWidth(d * 1.9f);
             stroke.setStrokeCap(Paint.Cap.ROUND);
             stroke.setStrokeJoin(Paint.Join.ROUND);
             stroke.setColor(color);
@@ -1678,6 +1897,41 @@ public class MainActivity extends Activity {
             float r = s * 0.36f;
 
             switch (key) {
+                case "SHIELD": {
+                    Path shield = new Path();
+                    shield.moveTo(cx, cy - r);
+                    shield.lineTo(cx + r * 0.85f, cy - r * 0.55f);
+                    shield.lineTo(cx + r * 0.7f, cy + r * 0.45f);
+                    shield.lineTo(cx, cy + r);
+                    shield.lineTo(cx - r * 0.7f, cy + r * 0.45f);
+                    shield.lineTo(cx - r * 0.85f, cy - r * 0.55f);
+                    shield.close();
+                    canvas.drawPath(shield, stroke);
+                    canvas.drawLine(cx - r * 0.3f, cy + r * 0.05f, cx - r * 0.05f, cy + r * 0.32f, stroke);
+                    canvas.drawLine(cx - r * 0.05f, cy + r * 0.32f, cx + r * 0.38f, cy - r * 0.22f, stroke);
+                    break;
+                }
+                case "CHECK_CIRCLE": {
+                    canvas.drawCircle(cx, cy, r * 1.05f, stroke);
+                    canvas.drawLine(cx - r * 0.4f, cy + r * 0.05f, cx - r * 0.08f, cy + r * 0.42f, stroke);
+                    canvas.drawLine(cx - r * 0.08f, cy + r * 0.42f, cx + r * 0.48f, cy - r * 0.32f, stroke);
+                    break;
+                }
+                case "HOME": {
+                    Path roof = new Path();
+                    roof.moveTo(cx - r * 0.9f, cy);
+                    roof.lineTo(cx, cy - r * 0.85f);
+                    roof.lineTo(cx + r * 0.9f, cy);
+                    canvas.drawPath(roof, stroke);
+                    canvas.drawRoundRect(new RectF(cx - r * 0.65f, cy - r * 0.05f, cx + r * 0.65f, cy + r * 0.9f),
+                            s * 0.05f, s * 0.05f, stroke);
+                    break;
+                }
+                case "SETTINGS": {
+                    canvas.drawCircle(cx, cy, r * 0.72f, stroke);
+                    canvas.drawCircle(cx, cy, r * 0.25f, fill);
+                    break;
+                }
                 case "DUPLICATES": {
                     canvas.drawRoundRect(new RectF(cx - r, cy - r, cx + r * 0.55f, cy + r * 0.7f),
                             s * 0.06f, s * 0.06f, stroke);
@@ -1760,12 +2014,13 @@ public class MainActivity extends Activity {
                 }
                 case "STORAGE": {
                     float step = r * 0.55f;
-                    for (int row = -1; row <= 1; row++) {
-                        for (int col = -1; col <= 1; col++) {
+                    for (int rowIdx = -1; rowIdx <= 1; rowIdx++) {
+                        for (int colIdx = -1; colIdx <= 1; colIdx++) {
                             canvas.drawRoundRect(
-                                    new RectF(cx + col * step - s * 0.07f, cy + row * step - s * 0.07f,
-                                            cx + col * step + s * 0.07f, cy + row * step + s * 0.07f),
-                                    s * 0.02f, s * 0.02f, fill);
+                                    new RectF(cx + colIdx * step - s * 0.07f, cy + rowIdx * step - s * 0.07f,
+                                            cx + colIdx * step + s * 0.07f, cy + rowIdx * step + s * 0.07f),
+                                    s * 0.02f, s * 0.02f, fill
+                            );
                         }
                     }
                     break;
@@ -1795,16 +2050,15 @@ public class MainActivity extends Activity {
     }
 
     private static class FileInfo {
-        String name;
-        long size;
-        long dateModified;
-        String type;
-        Uri uri;
-        String folder;
+        final String name;
+        final long size;
+        final long dateModified;
+        final String type;
+        final Uri uri;
+        final String folder;
         boolean selected;
 
-        FileInfo(String name, long size, long dateModified,
-                 String type, Uri uri, String folder) {
+        FileInfo(String name, long size, long dateModified, String type, Uri uri, String folder) {
             this.name = name;
             this.size = size;
             this.dateModified = dateModified;
@@ -1815,14 +2069,13 @@ public class MainActivity extends Activity {
     }
 
     private static class AppInfo {
-        String label;
-        String packageName;
-        long sizeBytes;
-        long lastUsed;
+        final String label;
+        final String packageName;
+        final long sizeBytes;
+        final long lastUsed;
         boolean selected;
 
-        AppInfo(String label, String packageName,
-                long sizeBytes, long lastUsed) {
+        AppInfo(String label, String packageName, long sizeBytes, long lastUsed) {
             this.label = label;
             this.packageName = packageName;
             this.sizeBytes = sizeBytes;
@@ -1832,7 +2085,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (!pinVerified && getLockPreferences().getBoolean("enabled", false)) {
+        if (!pinVerified && isPinEnabled()) {
             showPinGate();
             return;
         }
