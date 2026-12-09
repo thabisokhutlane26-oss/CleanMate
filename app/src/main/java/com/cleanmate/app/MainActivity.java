@@ -14,7 +14,11 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
@@ -31,7 +35,6 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -46,7 +49,6 @@ import java.security.SecureRandom;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -69,7 +71,8 @@ public class MainActivity extends Activity {
     private static final int CARD = Color.rgb(17, 35, 34);
     private static final int CARD_ALT = Color.rgb(22, 48, 43);
     private static final int GREEN = Color.rgb(0, 255, 136);
-    private static final int GREEN_DARK = Color.rgb(13, 112, 75);
+    private static final int AMBER = Color.rgb(255, 178, 36);
+    private static final int CORAL = Color.rgb(255, 86, 86);
     private static final int WHITE = Color.rgb(239, 250, 245);
     private static final int MUTED = Color.rgb(145, 173, 163);
     private static final int BORDER = Color.rgb(40, 92, 75);
@@ -88,7 +91,6 @@ public class MainActivity extends Activity {
 
     private String currentCategory = "HOME";
     private String currentScreen = "HOME";
-    private String pendingScreen = "HOME";
 
     private final List<FileInfo> allFiles = new ArrayList<>();
     private final List<FileInfo> visibleFiles = new ArrayList<>();
@@ -109,6 +111,12 @@ public class MainActivity extends Activity {
 
     private int dp(float value) {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private int storageAccentColor(int percent) {
+        if (percent >= 95) return CORAL;
+        if (percent >= 85) return AMBER;
+        return GREEN;
     }
 
     @Override
@@ -250,7 +258,11 @@ public class MainActivity extends Activity {
         LinearLayout header = horizontal();
 
         LinearLayout brand = vertical();
-        brand.addView(text("DroidTidy", 24, WHITE, true));
+        LinearLayout titleRow = horizontal();
+        titleRow.addView(text("DroidTidy", 24, WHITE, true));
+        hgap(titleRow, 4);
+        titleRow.addView(text("✦", 13, GREEN, true));
+        brand.addView(titleRow);
         brand.addView(text(
                 "PHONE CLEANER  •  STORAGE MANAGER",
                 8.5f,
@@ -262,12 +274,12 @@ public class MainActivity extends Activity {
 
         if (showShare) {
             Button share = button("↗ Share", false);
-            header.addView(share, lp(dp(72), dp(36)));
+            header.addView(share, lp(dp(74), dp(36)));
             hgap(header, 6);
 
             TextView ready = text("● READY", 9, GREEN, true);
             ready.setGravity(Gravity.CENTER);
-            ready.setPadding(dp(8), dp(7), dp(8), dp(7));
+            ready.setPadding(dp(9), dp(7), dp(9), dp(7));
             ready.setBackground(solidBackground(Color.rgb(14, 53, 39), 20));
             header.addView(ready);
             share.setOnClickListener(v -> shareApp());
@@ -302,7 +314,7 @@ public class MainActivity extends Activity {
         ));
 
         welcome.addView(welcomeText, new LinearLayout.LayoutParams(0, -2, 1));
-        welcome.addView(text("✦  ♻", 23, GREEN, true));
+        welcome.addView(text("✦  ♻", 22, GREEN, true));
         page.addView(welcome);
 
         gap(page, 8);
@@ -357,6 +369,8 @@ public class MainActivity extends Activity {
         toolTitle.addView(viewMode, lp(dp(58), dp(30)));
         page.addView(toolTitle);
 
+        gap(page, 4);
+
         viewMode.setOnClickListener(v -> {
             listMode = !listMode;
             showDashboard();
@@ -369,11 +383,11 @@ public class MainActivity extends Activity {
         gap(page, 5);
 
         LinearLayout power = horizontal();
-        addPowerButton(power, "▦ App Storage", this::showAppStorage);
+        addPowerButton(power, "STORAGE", "App Storage", this::showAppStorage);
         hgap(power, 5);
-        addPowerButton(power, "⌑ App Locker", this::showAppLocker);
+        addPowerButton(power, "LOCKER", "App Locker", this::showAppLocker);
         hgap(power, 5);
-        addPowerButton(power, "ϟ Battery", this::openBatterySettings);
+        addPowerButton(power, "BATTERY", "Battery", this::openBatterySettings);
         page.addView(power);
 
         gap(page, 8);
@@ -405,19 +419,19 @@ public class MainActivity extends Activity {
         }
 
         long used = Math.max(0, total - available);
+        int percent = total > 0 ? (int) Math.min(100, used * 100L / total) : 0;
+        int accent = storageAccentColor(percent);
 
         StorageGaugeView gauge = new StorageGaugeView(
-                this, used, total, GREEN, CARD_ALT, WHITE, MUTED
+                this, percent, accent, CARD_ALT, WHITE, MUTED
         );
         storage.addView(gauge, lp(dp(104), dp(104)));
         hgap(storage, 10);
 
         LinearLayout stats = vertical();
         stats.addView(text("INTERNAL STORAGE", 10, MUTED, true));
-
-        int percent = total > 0 ? (int) Math.min(100, used * 100L / total) : 0;
         gap(stats, 5);
-        stats.addView(text(percent + "% USED", 18, GREEN, true));
+        stats.addView(text(percent + "% USED", 18, accent, true));
         gap(stats, 4);
         stats.addView(text(formatSize(used) + " used", 12, WHITE, true));
         stats.addView(text(formatSize(available) + " available", 11, MUTED, false));
@@ -428,74 +442,57 @@ public class MainActivity extends Activity {
         page.addView(storage);
     }
 
-    private void addPowerButton(LinearLayout parent, String label, Runnable action) {
-    LinearLayout tile = new LinearLayout(this);
-    tile.setOrientation(LinearLayout.VERTICAL);
-    tile.setGravity(Gravity.CENTER);
-    tile.setPadding(dp(4), dp(8), dp(4), dp(8));
-    tile.setBackground(panelBackground(CARD_ALT, 15));
+    private void addPowerButton(LinearLayout parent, String iconKey, String title, Runnable action) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setPadding(dp(4), dp(8), dp(4), dp(8));
+        tile.setBackground(panelBackground(CARD_ALT, 15));
 
-    String icon = "▦";
-    String title = label;
+        VectorIconView iconView = new VectorIconView(this, iconKey, GREEN);
+        TextView titleView = new TextView(this);
+        titleView.setText(title);
+        titleView.setTextSize(11);
+        titleView.setGravity(Gravity.CENTER);
+        titleView.setTextColor(Color.WHITE);
 
-    if (label.contains("Storage")) {
-        icon = "▦";
-        title = "App Storage";
-    } else if (label.contains("Locker")) {
-        icon = "⌑";
-        title = "App Locker";
-    } else if (label.contains("Battery")) {
-        icon = "ϟ";
-        title = "Battery";
+        tile.addView(iconView, lp(dp(30), dp(30)));
+        gap(tile, 3);
+        tile.addView(titleView);
+
+        LinearLayout.LayoutParams params =
+                new LinearLayout.LayoutParams(0, dp(82), 1);
+        params.setMargins(dp(3), 0, dp(3), 0);
+
+        parent.addView(tile, params);
+        tile.setOnClickListener(v -> action.run());
     }
-
-    TextView iconView = new TextView(this);
-    iconView.setText(icon);
-    iconView.setTextSize(29);
-    iconView.setGravity(Gravity.CENTER);
-    iconView.setTextColor(GREEN);
-
-    TextView titleView = new TextView(this);
-    titleView.setText(title);
-    titleView.setTextSize(11);
-    titleView.setGravity(Gravity.CENTER);
-    titleView.setTextColor(Color.WHITE);
-
-    tile.addView(iconView);
-    tile.addView(titleView);
-
-    LinearLayout.LayoutParams params =
-            new LinearLayout.LayoutParams(0, dp(82), 1);
-    params.setMargins(dp(3), 0, dp(3), 0);
-
-    parent.addView(tile, params);
-    tile.setOnClickListener(v -> action.run());
-}
 
     private void addCompactTools() {
         String[][] tools = {
-                {"📸", "Duplicates", "DUPLICATES"},
-                {"🖼", "Similar", "SIMILAR"},
-                {"📅", "Old photos", "OLD"},
-                {"📦", "Large files", "LARGE"},
-                {"▣", "Screenshots", "SCREENSHOTS"},
-                {"▶", "Videos", "VIDEOS"},
-                {"♫", "Audio", "AUDIO"},
-                {"🎙", "WhatsApp audio", "WHATSAPP_AUDIO"}
+                {"DUPLICATES", "Duplicates", "DUPLICATES"},
+                {"SIMILAR", "Similar", "SIMILAR"},
+                {"OLD", "Old photos", "OLD"},
+                {"LARGE", "Large files", "LARGE"},
+                {"SCREENSHOTS", "Screenshots", "SCREENSHOTS"},
+                {"VIDEOS", "Videos", "VIDEOS"},
+                {"AUDIO", "Audio", "AUDIO"},
+                {"WHATSAPP_AUDIO", "WhatsApp audio", "WHATSAPP_AUDIO"},
+                {"DOWNLOADS", "Downloads", "DOWNLOADS"}
         };
 
         if (listMode) {
             for (String[] item : tools) {
                 LinearLayout row = horizontal();
-                row.setPadding(dp(8), dp(5), dp(8), dp(5));
+                row.setPadding(dp(8), dp(6), dp(8), dp(6));
                 row.setBackground(panelBackground(CARD, 10));
-                row.addView(text(item[0], 16, GREEN, true));
+                row.addView(new VectorIconView(this, item[0], GREEN), lp(dp(22), dp(22)));
                 hgap(row, 8);
-                row.addView(text(item[1], 10, WHITE, true),
+                row.addView(text(item[1], 10.5f, WHITE, true),
                         new LinearLayout.LayoutParams(0, -2, 1));
                 row.addView(text("›", 18, MUTED, true));
 
-                LinearLayout.LayoutParams rlp = lp(-1, dp(34));
+                LinearLayout.LayoutParams rlp = lp(-1, dp(36));
                 rlp.setMargins(0, dp(2), 0, dp(2));
                 page.addView(row, rlp);
                 row.setOnClickListener(v -> openCategory(item[2]));
@@ -510,14 +507,13 @@ public class MainActivity extends Activity {
         for (String[] item : tools) {
             LinearLayout tile = vertical();
             tile.setGravity(Gravity.CENTER);
-            tile.setPadding(dp(3), dp(4), dp(3), dp(4));
+            tile.setPadding(dp(4), dp(6), dp(4), dp(6));
             tile.setBackground(panelBackground(CARD, 12));
 
-            TextView icon = text(item[0], 17, GREEN, true);
-            icon.setGravity(Gravity.CENTER);
-            tile.addView(icon);
+            tile.addView(new VectorIconView(this, item[0], GREEN), lp(dp(26), dp(26)));
+            gap(tile, 3);
 
-            TextView label = text(item[1], 8.5f, WHITE, true);
+            TextView label = text(item[1], 9, WHITE, true);
             label.setGravity(Gravity.CENTER);
             label.setMaxLines(1);
             label.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -525,7 +521,7 @@ public class MainActivity extends Activity {
 
             GridLayout.LayoutParams gp = new GridLayout.LayoutParams();
             gp.width = 0;
-            gp.height = dp(50);
+            gp.height = dp(62);
             gp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
             gp.setMargins(dp(2), dp(2), dp(2), dp(2));
             grid.addView(tile, gp);
@@ -737,6 +733,9 @@ public class MainActivity extends Activity {
                             && (folder.contains("whatsapp")
                             || name.contains("ptt")
                             || name.contains("whatsapp"));
+                    break;
+                case "DOWNLOADS":
+                    include = f.folder.toLowerCase(Locale.US).contains("download");
                     break;
                 case "LARGE":
                     include = f.size >= LARGE_FILE_SIZE;
@@ -1006,7 +1005,6 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQUEST_USAGE) {
             showAppStorage();
         } else if (requestCode == REQUEST_UNINSTALL) {
-            // Continue the queue even when the user cancels one uninstall.
             uninstallIndex++;
             launchNextUninstall();
         }
@@ -1022,6 +1020,7 @@ public class MainActivity extends Activity {
             case "VIDEOS": return "Videos";
             case "AUDIO": return "Audio files";
             case "WHATSAPP_AUDIO": return "WhatsApp voice notes";
+            case "DOWNLOADS": return "Downloads";
             case "PHOTOS": return "All photos";
             default: return "Files";
         }
@@ -1657,6 +1656,211 @@ public class MainActivity extends Activity {
             return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
         }
         return bytes + " B";
+    }
+
+    private static class StorageGaugeView extends View {
+        private final int percent;
+        private final int accentColor;
+        private final int trackColor;
+        private final int valueColor;
+        private final int labelColor;
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint pctPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF oval = new RectF();
+
+        StorageGaugeView(Context context, int percent, int accentColor,
+                         int trackColor, int valueColor, int labelColor) {
+            super(context);
+            this.percent = Math.max(0, Math.min(100, percent));
+            this.accentColor = accentColor;
+            this.trackColor = trackColor;
+            this.valueColor = valueColor;
+            this.labelColor = labelColor;
+
+            float stroke = getResources().getDisplayMetrics().density * 9f;
+
+            trackPaint.setStyle(Paint.Style.STROKE);
+            trackPaint.setStrokeWidth(stroke);
+            trackPaint.setColor(trackColor);
+
+            arcPaint.setStyle(Paint.Style.STROKE);
+            arcPaint.setStrokeWidth(stroke);
+            arcPaint.setStrokeCap(Paint.Cap.ROUND);
+            arcPaint.setColor(accentColor);
+
+            pctPaint.setTextAlign(Paint.Align.CENTER);
+            pctPaint.setColor(valueColor);
+            pctPaint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            pctPaint.setTextSize(getResources().getDisplayMetrics().scaledDensity * 18f);
+
+            subPaint.setTextAlign(Paint.Align.CENTER);
+            subPaint.setColor(labelColor);
+            subPaint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            subPaint.setTextSize(getResources().getDisplayMetrics().scaledDensity * 8.5f);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float pad = arcPaint.getStrokeWidth() * 0.75f;
+            oval.set(pad, pad, getWidth() - pad, getHeight() - pad);
+
+            canvas.drawOval(oval, trackPaint);
+            canvas.drawArc(oval, -90f, (percent / 100f) * 360f, false, arcPaint);
+
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            canvas.drawText(percent + "%", cx, cy + (pctPaint.getTextSize() * 0.1f), pctPaint);
+            canvas.drawText("USED", cx, cy + (pctPaint.getTextSize() * 0.85f), subPaint);
+        }
+    }
+
+    private static class VectorIconView extends View {
+        private final String key;
+        private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        VectorIconView(Context context, String key, int color) {
+            super(context);
+            this.key = key;
+            float d = context.getResources().getDisplayMetrics().density;
+            stroke.setStyle(Paint.Style.STROKE);
+            stroke.setStrokeWidth(d * 1.8f);
+            stroke.setStrokeCap(Paint.Cap.ROUND);
+            stroke.setStrokeJoin(Paint.Join.ROUND);
+            stroke.setColor(color);
+
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(color);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            float s = Math.min(w, h);
+            float cx = w / 2f;
+            float cy = h / 2f;
+            float r = s * 0.36f;
+
+            switch (key) {
+                case "DUPLICATES": {
+                    canvas.drawRoundRect(new RectF(cx - r, cy - r, cx + r * 0.55f, cy + r * 0.7f),
+                            s * 0.06f, s * 0.06f, stroke);
+                    canvas.drawRoundRect(new RectF(cx - r * 0.45f, cy - r * 0.55f, cx + r, cy + r),
+                            s * 0.06f, s * 0.06f, stroke);
+                    break;
+                }
+                case "SIMILAR": {
+                    canvas.drawRoundRect(new RectF(cx - r, cy - r * 0.8f, cx + r, cy + r * 0.8f),
+                            s * 0.07f, s * 0.07f, stroke);
+                    canvas.drawCircle(cx - r * 0.4f, cy - r * 0.25f, s * 0.06f, fill);
+                    Path p = new Path();
+                    p.moveTo(cx - r * 0.75f, cy + r * 0.55f);
+                    p.lineTo(cx - r * 0.15f, cy - r * 0.05f);
+                    p.lineTo(cx + r * 0.25f, cy + r * 0.3f);
+                    p.lineTo(cx + r * 0.55f, cy + r * 0.05f);
+                    p.lineTo(cx + r * 0.75f, cy + r * 0.55f);
+                    p.close();
+                    canvas.drawPath(p, fill);
+                    break;
+                }
+                case "OLD": {
+                    canvas.drawRoundRect(new RectF(cx - r, cy - r * 0.75f, cx + r, cy + r * 0.9f),
+                            s * 0.07f, s * 0.07f, stroke);
+                    canvas.drawLine(cx - r, cy - r * 0.25f, cx + r, cy - r * 0.25f, stroke);
+                    canvas.drawLine(cx - r * 0.45f, cy - r, cx - r * 0.45f, cy - r * 0.55f, stroke);
+                    canvas.drawLine(cx + r * 0.45f, cy - r, cx + r * 0.45f, cy - r * 0.55f, stroke);
+                    break;
+                }
+                case "LARGE": {
+                    Path bag = new Path();
+                    bag.moveTo(cx - r * 0.8f, cy + r * 0.9f);
+                    bag.lineTo(cx + r * 0.8f, cy + r * 0.9f);
+                    bag.lineTo(cx + r * 0.65f, cy - r * 0.35f);
+                    bag.lineTo(cx - r * 0.65f, cy - r * 0.35f);
+                    bag.close();
+                    canvas.drawPath(bag, stroke);
+                    canvas.drawArc(new RectF(cx - r * 0.35f, cy - r * 0.9f, cx + r * 0.35f, cy - r * 0.1f),
+                            180f, 180f, false, stroke);
+                    break;
+                }
+                case "SCREENSHOTS": {
+                    canvas.drawRoundRect(new RectF(cx - r * 0.65f, cy - r, cx + r * 0.65f, cy + r),
+                            s * 0.08f, s * 0.08f, stroke);
+                    canvas.drawLine(cx - r * 0.25f, cy + r * 0.72f, cx + r * 0.25f, cy + r * 0.72f, stroke);
+                    break;
+                }
+                case "VIDEOS": {
+                    canvas.drawRoundRect(new RectF(cx - r, cy - r * 0.65f, cx + r * 0.45f, cy + r * 0.65f),
+                            s * 0.07f, s * 0.07f, stroke);
+                    Path tri = new Path();
+                    tri.moveTo(cx + r * 0.5f, cy - r * 0.2f);
+                    tri.lineTo(cx + r, cy - r * 0.55f);
+                    tri.lineTo(cx + r, cy + r * 0.55f);
+                    tri.close();
+                    canvas.drawPath(tri, fill);
+                    break;
+                }
+                case "AUDIO": {
+                    canvas.drawCircle(cx - r * 0.35f, cy + r * 0.55f, s * 0.11f, fill);
+                    canvas.drawCircle(cx + r * 0.45f, cy + r * 0.4f, s * 0.11f, fill);
+                    canvas.drawLine(cx - r * 0.18f, cy + r * 0.55f, cx - r * 0.18f, cy - r * 0.65f, stroke);
+                    canvas.drawLine(cx + r * 0.62f, cy + r * 0.4f, cx + r * 0.62f, cy - r * 0.8f, stroke);
+                    canvas.drawLine(cx - r * 0.18f, cy - r * 0.65f, cx + r * 0.62f, cy - r * 0.8f, stroke);
+                    break;
+                }
+                case "WHATSAPP_AUDIO": {
+                    canvas.drawCircle(cx, cy, r * 0.9f, stroke);
+                    canvas.drawLine(cx - r * 0.35f, cy - r * 0.2f, cx - r * 0.35f, cy + r * 0.2f, stroke);
+                    canvas.drawLine(cx, cy - r * 0.45f, cx, cy + r * 0.45f, stroke);
+                    canvas.drawLine(cx + r * 0.35f, cy - r * 0.2f, cx + r * 0.35f, cy + r * 0.2f, stroke);
+                    break;
+                }
+                case "DOWNLOADS": {
+                    canvas.drawLine(cx, cy - r * 0.85f, cx, cy + r * 0.45f, stroke);
+                    canvas.drawLine(cx - r * 0.45f, cy + r * 0.05f, cx, cy + r * 0.5f, stroke);
+                    canvas.drawLine(cx + r * 0.45f, cy + r * 0.05f, cx, cy + r * 0.5f, stroke);
+                    canvas.drawLine(cx - r * 0.7f, cy + r * 0.85f, cx + r * 0.7f, cy + r * 0.85f, stroke);
+                    break;
+                }
+                case "STORAGE": {
+                    float step = r * 0.55f;
+                    for (int row = -1; row <= 1; row++) {
+                        for (int col = -1; col <= 1; col++) {
+                            canvas.drawRoundRect(
+                                    new RectF(cx + col * step - s * 0.07f, cy + row * step - s * 0.07f,
+                                            cx + col * step + s * 0.07f, cy + row * step + s * 0.07f),
+                                    s * 0.02f, s * 0.02f, fill);
+                        }
+                    }
+                    break;
+                }
+                case "LOCKER": {
+                    canvas.drawRoundRect(new RectF(cx - r * 0.7f, cy - r * 0.1f, cx + r * 0.7f, cy + r * 0.9f),
+                            s * 0.07f, s * 0.07f, stroke);
+                    canvas.drawArc(new RectF(cx - r * 0.42f, cy - r * 0.9f, cx + r * 0.42f, cy - r * 0.05f),
+                            180f, 180f, false, stroke);
+                    break;
+                }
+                case "BATTERY":
+                default: {
+                    Path bolt = new Path();
+                    bolt.moveTo(cx + r * 0.2f, cy - r * 0.95f);
+                    bolt.lineTo(cx - r * 0.55f, cy + r * 0.1f);
+                    bolt.lineTo(cx + r * 0.05f, cy + r * 0.1f);
+                    bolt.lineTo(cx - r * 0.2f, cy + r * 0.95f);
+                    bolt.lineTo(cx + r * 0.55f, cy - r * 0.1f);
+                    bolt.lineTo(cx - r * 0.05f, cy - r * 0.1f);
+                    bolt.close();
+                    canvas.drawPath(bolt, fill);
+                    break;
+                }
+            }
+        }
     }
 
     private static class FileInfo {
