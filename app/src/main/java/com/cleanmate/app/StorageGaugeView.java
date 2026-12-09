@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.view.View;
 
 import java.util.Locale;
@@ -57,12 +58,7 @@ public class StorageGaugeView extends View {
 
         percentPaint.setColor(text);
         percentPaint.setTextSize(dp(29));
-        percentPaint.setTypeface(
-                android.graphics.Typeface.create(
-                        "sans-serif",
-                        android.graphics.Typeface.BOLD
-                )
-        );
+        percentPaint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         percentPaint.setTextAlign(Paint.Align.CENTER);
 
         captionPaint.setColor(muted);
@@ -71,8 +67,7 @@ public class StorageGaugeView extends View {
     }
 
     private float dp(float value) {
-        return value * getResources()
-                .getDisplayMetrics().density;
+        return value * getResources().getDisplayMetrics().density;
     }
 
     @Override
@@ -97,49 +92,17 @@ public class StorageGaugeView extends View {
                 ? Math.max(0f, Math.min(100f, used * 100f / total))
                 : 0f;
 
-        canvas.drawArc(
-                arcBounds,
-                -90f,
-                360f,
-                false,
-                trackPaint
-        );
+        canvas.drawArc(arcBounds, -90, 360, false, trackPaint);
 
         if (percentage > 0f) {
-            canvas.drawArc(
-                    arcBounds,
-                    -90f,
-                    percentage * 3.6f,
-                    false,
-                    progressPaint
-            );
+            canvas.drawArc(arcBounds, -90, percentage * 3.6f, false, progressPaint);
         }
 
-        String percentText = String.format(
-                Locale.US,
-                "%.0f%%",
-                percentage
-        );
+        String percentText = String.format(Locale.US, "%.0f%%", percentage);
+        Paint.FontMetrics metrics = percentPaint.getFontMetrics();
+        float baseline = cy - (metrics.ascent + metrics.descent) / 2f - dp(5);
 
-        Paint.FontMetrics metrics =
-                percentPaint.getFontMetrics();
-
-        float baseline = cy
-                - (metrics.ascent + metrics.descent) / 2f
-                - dp(5);
-
-        canvas.drawText(
-                percentText,
-                cx,
-                baseline,
-                percentPaint
-        );
-
-        canvas.drawText(
-                "USED",
-                cx,
-                cy + dp(23),
-                captionPaint
-        );
+        canvas.drawText(percentText, cx, baseline, percentPaint);
+        canvas.drawText("USED", cx, cy + dp(23), captionPaint);
     }
 }
