@@ -14,6 +14,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.database.Cursor;
@@ -77,6 +78,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_DELETE = 200;
     private static final int REQUEST_USAGE = 300;
     private static final int REQUEST_UNINSTALL = 400;
+    private static final String ACTION_UNINSTALL_RESULT = "com.cleanmate.app.UNINSTALL_RESULT";
 
     private static final long LARGE_FILE_SIZE = 50L * 1024L * 1024L;
     private static final long OLD_FILE_AGE = 365L * 24L * 60L * 60L;
@@ -361,7 +363,6 @@ public class MainActivity extends Activity {
         }
 
         long used = Math.max(0, total - available);
-        int percent = total > 0 ? (int) Math.min(100, used * 100L / total) : 0;
 
         LinearLayout hero = card();
         hero.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -677,7 +678,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    // Offloads filtering and sorting to background executor to avoid UI freezes on large galleries
     private void openCategory(String category) {
         if (!scanCompleted) {
             Toast.makeText(this, "Run a scan first.", Toast.LENGTH_SHORT).show();
@@ -685,8 +685,6 @@ public class MainActivity extends Activity {
         }
 
         currentCategory = category;
-        Toast.makeText(this, "Loading " + categoryTitle(category) + "…", Toast.LENGTH_SHORT).show();
-
         final List<FileInfo> snapshot = new ArrayList<>(allFiles);
 
         executor.execute(() -> {
@@ -695,10 +693,12 @@ public class MainActivity extends Activity {
             long oldLimit = nowSeconds - OLD_FILE_AGE;
 
             Map<Long, Integer> imageSizeCounts = new HashMap<>();
-            for (FileInfo f : snapshot) {
-                if ("IMAGE".equals(f.type) && f.size > 0) {
-                    Integer prev = imageSizeCounts.get(f.size);
-                    imageSizeCounts.put(f.size, prev == null ? 1 : prev + 1);
+            if ("DUPLICATES".equals(category) || "SIMILAR".equals(category)) {
+                for (FileInfo f : snapshot) {
+                    if ("IMAGE".equals(f.type) && f.size > 0) {
+                        Integer prev = imageSizeCounts.get(f.size);
+                        imageSizeCounts.put(f.size, prev == null ? 1 : prev + 1);
+                    }
                 }
             }
 
@@ -830,9 +830,9 @@ public class MainActivity extends Activity {
             gap(page, 6);
         }
 
-        int limit = Math.min(visibleFiles.size(), 150);
+        int limit = Math.min(visibleFiles.size(), 100);
         for (int i = 0; i < limit; i++) {
-            addFileRow(visibleFiles.get(i));
+            addFileRow(visibleFiles.get(i), i < 20);
         }
 
         if (visibleFiles.size() > limit) {
@@ -844,7 +844,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void addFileRow(FileInfo f) {
+    private void addFileRow(FileInfo f, boolean loadThumbNow) {
         LinearLayout row = horizontal();
         row.setPadding(dp(8), dp(7), dp(8), dp(7));
         row.setBackground(panelBackground(CARD, 12));
@@ -864,11 +864,11 @@ public class MainActivity extends Activity {
             Bitmap cached = thumbCache.get(f.uri.toString());
             if (cached != null) {
                 image.setImageBitmap(cached);
-            } else {
+            } else if (loadThumbNow) {
                 loadThumbnailAsync(f.uri, image);
             }
 
-            LinearLayout.LayoutParams ilp = lp(dp(56), dp(56));
+            LinearLayout.LayoutParams ilp = lp(dp(52), dp(52));
             ilp.setMargins(0, 0, dp(8), 0);
             row.addView(image, ilp);
             image.setOnClickListener(v -> openImage(f));
@@ -1061,6 +1061,27 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQUEST_USAGE) {
             showAppStorage();
         } else if (requestCode == REQUEST_UNINSTALL) {
+            uninstallIndex++;
+            launchNextUninstall();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent != null && ACTION_UNINSTALL_RESULT.equals(intent.getAction())) {
+            int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                Intent confirmIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (confirmIntent != null) {
+                    try {
+                        returningFromExternalScreen = true;
+                        startActivityForResult(confirmIntent, REQUEST_UNINSTALL);
+                        return;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
             uninstallIndex++;
             launchNextUninstall();
         }
@@ -1282,7 +1303,8 @@ public class MainActivity extends Activity {
 
                     long size = queryAppSize(ai.packageName);
                     long used = lastUsed.containsKey(ai.packageName) ? lastUsed.get(ai.packageName) : 0L;
-                    result.add(new AppInfo(label, ai.packageName, size, used));
+                    boolean systemApp = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+                    result.add(new AppInfo(label, ai.packageName, size, used, systemApp));
                 }
             } catch (Exception ignored) {
             }
@@ -1369,18 +1391,23 @@ public class MainActivity extends Activity {
             String last = app.lastUsed > 0
                     ? "Last used " + relativeTime(app.lastUsed)
                     : (hasUsageAccess() ? "No recent usage" : "Usage access off");
+            String tag = app.systemApp ? "  •  System app" : "";
 
-            details.addView(text(size + "  •  " + last, 9.5f, MUTED, false));
+            details.addView(text(size + "  •  " + last + tag, 9.5f, MUTED, false));
             row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
 
-            Button remove = button("Remove", false);
+            Button remove = button(app.systemApp ? "Info" : "Remove", false);
             remove.setTextSize(9.5f);
             row.addView(remove, lp(dp(64), dp(36)));
             remove.setOnClickListener(v -> {
-                uninstallQueue.clear();
-                uninstallQueue.add(app.packageName);
-                uninstallIndex = 0;
-                launchNextUninstall();
+                if (app.systemApp) {
+                    openAppDetailsForUninstall(app.packageName);
+                } else {
+                    uninstallQueue.clear();
+                    uninstallQueue.add(app.packageName);
+                    uninstallIndex = 0;
+                    launchNextUninstall();
+                }
             });
 
             LinearLayout.LayoutParams rlp = lp(-1, -2);
@@ -1420,10 +1447,36 @@ public class MainActivity extends Activity {
         }
 
         String packageName = uninstallQueue.get(uninstallIndex);
+        returningFromExternalScreen = true;
+
         try {
-            Intent i = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + packageName));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                Intent callbackIntent = new Intent(this, MainActivity.class);
+                callbackIntent.setAction(ACTION_UNINSTALL_RESULT);
+                PendingIntent pendingIntent = PendingIntent.getActivity(
+                        this,
+                        REQUEST_UNINSTALL + uninstallIndex,
+                        callbackIntent,
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                                ? PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+                                : PendingIntent.FLAG_UPDATE_CURRENT
+                );
+                PackageInstaller installer = getPackageManager().getPackageInstaller();
+                installer.uninstall(packageName, pendingIntent.getIntentSender());
+                return;
+            }
+        } catch (Exception ignored) {
+        }
+
+        openAppDetailsForUninstall(packageName);
+    }
+
+    private void openAppDetailsForUninstall(String packageName) {
+        try {
             returningFromExternalScreen = true;
-            startActivityForResult(i, REQUEST_UNINSTALL);
+            Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            details.setData(Uri.parse("package:" + packageName));
+            startActivityForResult(details, REQUEST_UNINSTALL);
         } catch (Exception e) {
             uninstallIndex++;
             launchNextUninstall();
@@ -2073,13 +2126,15 @@ public class MainActivity extends Activity {
         final String packageName;
         final long sizeBytes;
         final long lastUsed;
+        final boolean systemApp;
         boolean selected;
 
-        AppInfo(String label, String packageName, long sizeBytes, long lastUsed) {
+        AppInfo(String label, String packageName, long sizeBytes, long lastUsed, boolean systemApp) {
             this.label = label;
             this.packageName = packageName;
             this.sizeBytes = sizeBytes;
             this.lastUsed = lastUsed;
+            this.systemApp = systemApp;
         }
     }
 
