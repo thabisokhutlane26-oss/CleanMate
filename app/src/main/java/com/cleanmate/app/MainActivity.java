@@ -423,7 +423,7 @@ public class MainActivity extends Activity {
         int accent = storageAccentColor(percent);
 
         StorageGaugeView gauge = new StorageGaugeView(
-                this, percent, accent, CARD_ALT, WHITE, MUTED
+                this, used, total, accent, CARD_ALT, WHITE, MUTED
         );
         storage.addView(gauge, lp(dp(104), dp(104)));
         hgap(storage, 10);
@@ -540,8 +540,6 @@ public class MainActivity extends Activity {
                         + "https://github.com/thabisokhutlane26-oss/CleanMate");
         startActivity(Intent.createChooser(i, "Share DroidTidy"));
     }
-
-    // MEDIA PERMISSIONS AND SCANNING
 
     private boolean granted(String permission) {
         return Build.VERSION.SDK_INT < 23
@@ -1026,8 +1024,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    // APP STORAGE MANAGER
-
     private boolean hasUsageAccess() {
         try {
             AppOpsManager appOps = (AppOpsManager) getSystemService(
@@ -1383,8 +1379,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    // APP LOCKER - PBKDF2 HASHED PIN
-
     private android.content.SharedPreferences getLockPreferences() {
         return getSharedPreferences("droidtidy_lock", MODE_PRIVATE);
     }
@@ -1606,8 +1600,6 @@ public class MainActivity extends Activity {
         page.addView(info);
     }
 
-    // BATTERY SETTINGS
-
     private void openBatterySettings() {
         Intent i = new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS);
         if (i.resolveActivity(getPackageManager()) == null) {
@@ -1623,8 +1615,6 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_SHORT).show();
         }
     }
-
-    // HELPERS
 
     private String relativeTime(long timestamp) {
         long diff = Math.max(0, System.currentTimeMillis() - timestamp);
@@ -1656,65 +1646,6 @@ public class MainActivity extends Activity {
             return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
         }
         return bytes + " B";
-    }
-
-    private static class StorageGaugeView extends View {
-        private final int percent;
-        private final int accentColor;
-        private final int trackColor;
-        private final int valueColor;
-        private final int labelColor;
-        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint pctPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF oval = new RectF();
-
-        StorageGaugeView(Context context, int percent, int accentColor,
-                         int trackColor, int valueColor, int labelColor) {
-            super(context);
-            this.percent = Math.max(0, Math.min(100, percent));
-            this.accentColor = accentColor;
-            this.trackColor = trackColor;
-            this.valueColor = valueColor;
-            this.labelColor = labelColor;
-
-            float stroke = getResources().getDisplayMetrics().density * 9f;
-
-            trackPaint.setStyle(Paint.Style.STROKE);
-            trackPaint.setStrokeWidth(stroke);
-            trackPaint.setColor(trackColor);
-
-            arcPaint.setStyle(Paint.Style.STROKE);
-            arcPaint.setStrokeWidth(stroke);
-            arcPaint.setStrokeCap(Paint.Cap.ROUND);
-            arcPaint.setColor(accentColor);
-
-            pctPaint.setTextAlign(Paint.Align.CENTER);
-            pctPaint.setColor(valueColor);
-            pctPaint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-            pctPaint.setTextSize(getResources().getDisplayMetrics().scaledDensity * 18f);
-
-            subPaint.setTextAlign(Paint.Align.CENTER);
-            subPaint.setColor(labelColor);
-            subPaint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-            subPaint.setTextSize(getResources().getDisplayMetrics().scaledDensity * 8.5f);
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float pad = arcPaint.getStrokeWidth() * 0.75f;
-            oval.set(pad, pad, getWidth() - pad, getHeight() - pad);
-
-            canvas.drawOval(oval, trackPaint);
-            canvas.drawArc(oval, -90f, (percent / 100f) * 360f, false, arcPaint);
-
-            float cx = getWidth() / 2f;
-            float cy = getHeight() / 2f;
-            canvas.drawText(percent + "%", cx, cy + (pctPaint.getTextSize() * 0.1f), pctPaint);
-            canvas.drawText("USED", cx, cy + (pctPaint.getTextSize() * 0.85f), subPaint);
-        }
     }
 
     private static class VectorIconView extends View {
