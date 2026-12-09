@@ -37,14 +37,14 @@ public class StorageGaugeView extends View {
 
         super(context);
 
-        this.used = Math.max(0, used);
-        this.total = Math.max(0, total);
+        this.used = Math.max(0L, used);
+        this.total = Math.max(0L, total);
         this.accent = accent;
         this.track = track;
         this.text = text;
         this.muted = muted;
 
-        float stroke = dp(13);
+        float stroke = dp(12f);
 
         trackPaint.setColor(track);
         trackPaint.setStyle(Paint.Style.STROKE);
@@ -57,12 +57,13 @@ public class StorageGaugeView extends View {
         progressPaint.setStrokeWidth(stroke);
 
         percentPaint.setColor(text);
-        percentPaint.setTextSize(dp(29));
+        percentPaint.setTextSize(dp(26f));
         percentPaint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         percentPaint.setTextAlign(Paint.Align.CENTER);
 
         captionPaint.setColor(muted);
-        captionPaint.setTextSize(dp(11));
+        captionPaint.setTextSize(dp(11f));
+        captionPaint.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         captionPaint.setTextAlign(Paint.Align.CENTER);
     }
 
@@ -78,8 +79,8 @@ public class StorageGaugeView extends View {
         float cy = getHeight() / 2f;
 
         float halfStroke = progressPaint.getStrokeWidth() / 2f;
-        float maxRadius = Math.min(getWidth(), getHeight()) / 2f - halfStroke - dp(2);
-        float radius = Math.max(0f, Math.min(Math.min(getWidth(), getHeight()) * 0.34f, maxRadius));
+        float maxRadius = Math.min(getWidth(), getHeight()) / 2f - halfStroke - dp(2f);
+        float radius = Math.max(0f, Math.min(Math.min(getWidth(), getHeight()) * 0.36f, maxRadius));
 
         arcBounds.set(
                 cx - radius,
@@ -88,21 +89,21 @@ public class StorageGaugeView extends View {
                 cy + radius
         );
 
-        float percentage = total > 0
+        float percentage = total > 0L
                 ? Math.max(0f, Math.min(100f, used * 100f / total))
                 : 0f;
 
-        canvas.drawArc(arcBounds, -90, 360, false, trackPaint);
+        canvas.drawArc(arcBounds, -90f, 360f, false, trackPaint);
 
         if (percentage > 0f) {
-            canvas.drawArc(arcBounds, -90, percentage * 3.6f, false, progressPaint);
+            canvas.drawArc(arcBounds, -90f, percentage * 3.6f, false, progressPaint);
         }
 
         String percentText = String.format(Locale.US, "%.0f%%", percentage);
         Paint.FontMetrics metrics = percentPaint.getFontMetrics();
-        float baseline = cy - (metrics.ascent + metrics.descent) / 2f - dp(5);
+        float baseline = cy - (metrics.ascent + metrics.descent) / 2f - dp(4f);
 
         canvas.drawText(percentText, cx, baseline, percentPaint);
-        canvas.drawText("USED", cx, cy + dp(23), captionPaint);
+        canvas.drawText("Used", cx, cy + dp(18f), captionPaint);
     }
 }
