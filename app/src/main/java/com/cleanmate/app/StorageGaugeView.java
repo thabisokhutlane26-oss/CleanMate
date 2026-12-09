@@ -1,4 +1,3 @@
-
 package com.cleanmate.app;
 
 import android.content.Context;
@@ -44,15 +43,17 @@ public class StorageGaugeView extends View {
         this.text = text;
         this.muted = muted;
 
+        float stroke = dp(13);
+
         trackPaint.setColor(track);
         trackPaint.setStyle(Paint.Style.STROKE);
         trackPaint.setStrokeCap(Paint.Cap.ROUND);
-        trackPaint.setStrokeWidth(dp(13));
+        trackPaint.setStrokeWidth(stroke);
 
         progressPaint.setColor(accent);
         progressPaint.setStyle(Paint.Style.STROKE);
         progressPaint.setStrokeCap(Paint.Cap.ROUND);
-        progressPaint.setStrokeWidth(dp(13));
+        progressPaint.setStrokeWidth(stroke);
 
         percentPaint.setColor(text);
         percentPaint.setTextSize(dp(29));
@@ -81,10 +82,9 @@ public class StorageGaugeView extends View {
         float cx = getWidth() / 2f;
         float cy = getHeight() / 2f;
 
-        float radius = Math.min(
-                getWidth(),
-                getHeight()
-        ) * 0.36f;
+        float halfStroke = progressPaint.getStrokeWidth() / 2f;
+        float maxRadius = Math.min(getWidth(), getHeight()) / 2f - halfStroke - dp(2);
+        float radius = Math.max(0f, Math.min(Math.min(getWidth(), getHeight()) * 0.34f, maxRadius));
 
         arcBounds.set(
                 cx - radius,
@@ -94,24 +94,26 @@ public class StorageGaugeView extends View {
         );
 
         float percentage = total > 0
-                ? Math.min(100f, used * 100f / total)
+                ? Math.max(0f, Math.min(100f, used * 100f / total))
                 : 0f;
 
         canvas.drawArc(
                 arcBounds,
-                -90,
-                360,
+                -90f,
+                360f,
                 false,
                 trackPaint
         );
 
-        canvas.drawArc(
-                arcBounds,
-                -90,
-                percentage * 3.6f,
-                false,
-                progressPaint
-        );
+        if (percentage > 0f) {
+            canvas.drawArc(
+                    arcBounds,
+                    -90f,
+                    percentage * 3.6f,
+                    false,
+                    progressPaint
+            );
+        }
 
         String percentText = String.format(
                 Locale.US,
